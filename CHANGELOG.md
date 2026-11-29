@@ -1,0 +1,91 @@
+# 更新日志
+
+本项目遵循[语义化版本](https://semver.org/lang/zh-CN/)。
+
+## [1.2.0] — 2026-11-30
+
+这一版围绕「让懒加载真正可靠」展开：修掉一个让日志说谎的判定错误，补上市场联动规则，
+并新增白名单与日志可视化。
+
+### 新增
+
+- **用户白名单** `config.noLazyPackages`：记录「试过、不能懒加载」的插件，与内置名单叠加生效。
+  - 设置页独立「白名单」页签，每行可直接解除
+  - 支持**手动输入包名**（含 `@scope/name`），已卸载的插件也能记录
+  - 加入白名单时自动从懒加载名单摘除，避免下次启动才发现冲突
+- **已知不兼容清单** `KNOWN_INCOMPATIBLE`：面板直接显示插件及其不能懒加载的原因，避免反复试错
+- **启动日志可视化**：每次启动展开为一张卡片，逐包显示成功/失败、耗时、按最慢包归一化的条形图，
+  以及 `preActive` 状态（「已延迟」/「已存在」）。超过 1000ms 标黄
+- **日志开关** `logEnabled` / `applyTraceEnabled`：可整体关闭日志，或只关 apply 痕迹
+- **apply 痕迹** `logs/apply-<日期>.log`：每次插件被调用写一行，用于确认「插件到底有没有运行」
+
+### 变更
+
+- **市场联动规则**（R1）：市场关闭的插件不再被强行加回 bundles，而是从懒加载名单移除、面板不再显示；
+  市场重新开启且历史上配置过懒加载的，自动恢复
+- `apply 痕迹` 从单个 `apply.log` 改为**按天分文件**，与启动日志同目录，按同一保留期清理
+- `src/README.md` 精简为简介加仓库链接，完整文档只在根 README 维护
+- 调试开关由 `DSH_LAZY_MOUNT_DEBUG` 改名为 `LAZY_MOUNT_DEBUG`（不兼容旧名）
+
+### 修复
+
+- **日志说谎**：原先只要 `refresh()` 不抛错就记 `ok=true`，而 `refresh()` 只触发重载、
+  不保证插件初始化成功。插件内部失败时日志仍写成功，loader 里那一行却停在 `absent`。
+  现在以「refresh 后 `entry.fiber` 是否存在」为准，并在日志里记录每一步的真实观测
+- **插件完全不生效**：包名从 `@local/dsh-lazy-mount` 改为 `dsh-lazy-mount` 时漏改了
+  `src/cordis.patch.yml` 里的 `name`，导致 loader 找不到包、`apply()` 从未执行
+- **测试时区误判**：两个测试用 UTC 日期算「今天」，东八区凌晨会差一天而误报失败
+
+### 测试
+
+新增自动化测试，覆盖七个方面共 49 项断言：
+
+| 文件 | 覆盖内容 |
+|---|---|
+| `verify-apply-trace.mjs` | apply 痕迹写入与字段 |
+| `verify-debug-flag.mjs` | 调试开关新名生效、旧名不兼容 |
+| `verify-log-policy.mjs` | 日志开关、按天分文件、过期清理、遗留文件清理 |
+| `verify-manageable.mjs` | 内置不可管理名单判定 |
+| `verify-manual-whitelist.mjs` | 手动加入白名单、未安装包名、白名单优先、scoped 包名 |
+| `verify-no-lazy-list.mjs` | 用户白名单与内置名单叠加 |
+| `verify-r1-market.mjs` | 市场开关与懒加载名单的四种组合 |
+
+### 已知限制
+
+- 唤醒是**串行**的，一个包超时会阻塞后面的包
+- 唤醒时机是固定延迟（`delayMs`，默认 5000ms），不是「等其他行全部就绪」
+- **无法让窗口更早出现**：DSH 桌面壳固定为「全部插件加载完 → 发 ready → 才 show 窗口」，
+  懒加载只能把插件工作移出启动期中间段
+- **依赖前端注入的插件不能懒加载**：DSH 桌面端的前端注入表是宿主启动时一次性收集且无刷新路径，
+  `apply()` 被延后即无法注入。已知案例见 `dsh-whale-widget`
+
+---
+
+## [1.1.0] — 2026-11-29
+
+首个公开版本。
+
+### 新增
+
+- **插件懒加载**：把指定插件的 `apply()` 推迟到启动约 5 秒后执行
+- **设置面板**：两个页签（插件 / 已排除），可切换懒加载、加入排除列表，显示真实运行状态
+- **启动日志** `.dsh-lazy-mount/logs/<日期>.jsonl`：记录每次唤醒的逐包耗时、
+  host 运行时长、loader 负载快照、每包 `preActive` 状态
+- 中英双语界面
+
+### 设计要点
+
+懒加载**不使用 `loader.create()` 新建行**。DSH 的 `configEditor.entries()` 只认
+`parent.tree.ctx.fiber.entry.id === 'include'` 的行，新建行落在 loader 根树里不算
+「profile 可配置行」，该插件的设置页会立刻变成只读。
+
+正确做法是让 profile 原本那一行从**禁用态**启动：在 `cordis.patch.yml` 管理块里写
+`disabled: !!js` 表达式，冷启动时表达式为真不加载；到点唤醒时置
+`globalThis.__DSH_LAZY_MOUNT__[id] = true`，表达式转假，再调 `entry.refresh()`
+走正常激活路径 —— 行仍是 profile 那一行，设置页可编辑。
+
+### 其它
+
+- 管理块固定写在 `cordis.patch.yml` **文件头部**，避免 `configEditor.edit()` 把用户配置
+  写进块内，下次重写块时丢失
+- 图标在 Host 端读成 `data:` URL 内联返回（多数插件只导出 `./icon`，不导出 `./assets/*`）
