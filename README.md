@@ -51,7 +51,7 @@ dsh plugin install dsh-lazy-mount
 或从源码：
 
 ```bash
-git clone https://github.com/mxeg/dsh-lazy-mount.git
+git clone https://github.com/Slammingbang/dsh-lazy-mount.git
 # 在 profile 的 node_modules 里建链接，或用 dsh plugin install 指向本地路径
 ```
 
