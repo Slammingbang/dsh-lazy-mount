@@ -39,7 +39,9 @@ await new Promise((r) => setTimeout(r, 400))
 
 console.log('apply 抛错:', threw ? threw.message : '无')
 
-const today = new Date().toISOString().slice(0, 10)
+// 与插件 todayKey() 一致：本地日期，不能用 toISOString()（UTC 在东八区凌晨会差一天）
+const ld = new Date(); const pad2 = (n) => String(n).padStart(2, '0')
+const today = ld.getFullYear() + '-' + pad2(ld.getMonth() + 1) + '-' + pad2(ld.getDate())
 const trace = join(profile, '.dsh-lazy-mount', 'logs', `apply-${today}.log`)
 if (!existsSync(trace)) {
   console.log('RESULT: FAIL — apply.log 未生成')

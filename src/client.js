@@ -349,11 +349,21 @@ window.__ModuleLoader__.load({
       // 按 excluded 分组，保持 Host 给的顺序（= config.order 稳定序）
       const mainRows = useMemo(() => installed.filter((p) => !p.excluded), [installed])
       const excludedRows = useMemo(() => installed.filter((p) => p.excluded), [installed])
+      // 白名单页签：既包含已装插件里被拉黑的，也包含只存在于配置里的包名
+      // （后者可能已卸载或不在 bundles，仍要能看到并解除）
+      const noLazyRows = useMemo(() => {
+        const list = []
+        for (const name of noLazySet) {
+          const hit = installed.find((p) => p.name === name)
+          list.push(hit ?? { name, version: '?', displayName: name, description: '', missing: true })
+        }
+        return list
+      }, [noLazySet, installed])
 
       if (loading) return h('div', { style: S.wrap }, '加载中…')
 
       const delaySec = Math.round((config.delayMs ?? 5000) / 1000)
-      const rows = tab === 'main' ? mainRows : excludedRows
+      const rows = tab === 'main' ? mainRows : tab === 'excluded' ? excludedRows : noLazyRows
 
       const renderRow = (p) => {
         const isLazy = lazySet.has(p.name)
@@ -376,6 +386,7 @@ window.__ModuleLoader__.load({
           else meta = '未启用'
         }
         const isExcludedTab = tab === 'excluded'
+        const isNoLazyTab = tab === 'noLazy'
 
         const initial = String(p.displayName || p.name).replace(/^@/, '').charAt(0).toUpperCase()
 
@@ -426,18 +437,20 @@ window.__ModuleLoader__.load({
                 )
               : null,
           ),
-          // 排除 / 恢复按钮
-          h(
-            'button',
-            {
-              type: 'button',
-              disabled: isBusy,
-              style: S.iconBtn,
-              title: isExcludedTab ? '恢复到常用列表' : '从常用列表排除',
-              onClick: () => void exclude(p.name, !isExcludedTab),
-            },
-            isExcludedTab ? '恢复' : '排除',
-          ),
+          // 排除 / 恢复按钮（白名单页签不显示，那里只有「解除」）
+          isNoLazyTab
+            ? null
+            : h(
+                'button',
+                {
+                  type: 'button',
+                  disabled: isBusy,
+                  style: S.iconBtn,
+                  title: isExcludedTab ? '恢复到常用列表' : '从常用列表排除',
+                  onClick: () => void exclude(p.name, !isExcludedTab),
+                },
+                isExcludedTab ? '恢复' : '排除',
+              ),
           // 白名单按钮：把「此插件不能懒加载」的结论写进 config.noLazyPackages
           noLazySet.has(p.name)
             ? h(
@@ -449,7 +462,7 @@ window.__ModuleLoader__.load({
                   title: '已在白名单中，点击解除（解除后仍不可懒加载则说明是内置限制）',
                   onClick: () => void setNoLazy(p.name, false),
                 },
-                '白名单中',
+                isNoLazyTab ? '解除' : '白名单中',
               )
             : h(
                 'button',
@@ -462,27 +475,29 @@ window.__ModuleLoader__.load({
                 },
                 '禁止懒加载',
               ),
-          // 懒加载开关（排除页也保留，方便直接切换）
-          h(
-            'button',
-            {
-              type: 'button',
-              disabled: isBusy,
-              onClick: () => void toggle(p.name, !isLazy),
-              style: {
-                ...S.switch,
-                background: isLazy ? '#4d6bfe' : 'rgba(128,128,128,0.35)',
-                opacity: isBusy ? 0.5 : 1,
-              },
-              title: isLazy ? '点击移出懒加载' : '点击加入懒加载',
-            },
-            h('span', {
-              style: {
-                ...S.knob,
-                transform: isLazy ? 'translateX(18px)' : 'translateX(2px)',
-              },
-            }),
-          ),
+          // 懒加载开关：白名单页签下的插件本来就不能懒加载，不显示开关
+          isNoLazyTab
+            ? null
+            : h(
+                'button',
+                {
+                  type: 'button',
+                  disabled: isBusy,
+                  onClick: () => void toggle(p.name, !isLazy),
+                  style: {
+                    ...S.switch,
+                    background: isLazy ? '#4d6bfe' : 'rgba(128,128,128,0.35)',
+                    opacity: isBusy ? 0.5 : 1,
+                  },
+                  title: isLazy ? '点击移出懒加载' : '点击加入懒加载',
+                },
+                h('span', {
+                  style: {
+                    ...S.knob,
+                    transform: isLazy ? 'translateX(18px)' : 'translateX(2px)',
+                  },
+                }),
+              ),
         )
       }
 
@@ -493,7 +508,8 @@ window.__ModuleLoader__.load({
         h(
           'p',
           { style: S.hint },
-          `打开开关的插件不在启动时加载，DSH 启动后 ${delaySec} 秒自动挂载。改动需重启 DSH 生效。点「排除」可把不关心的插件移到第二个页签。`,
+          `打开开关的插件不在启动时加载，DSH 启动后 ${delaySec} 秒自动挂载，改动需重启 DSH 生效。` +
+            `「排除」只是不在这里显示；「禁止懒加载」是硬约束，写进白名单后该插件永远不会被设为懒加载。`,
         ),
 
         // Tab
@@ -518,6 +534,15 @@ window.__ModuleLoader__.load({
             },
             `已排除 (${excludedRows.length})`,
           ),
+          h(
+            'button',
+            {
+              type: 'button',
+              style: tab === 'noLazy' ? S.tabActive : S.tab,
+              onClick: () => setTab('noLazy'),
+            },
+            `白名单 (${noLazyRows.length})`,
+          ),
         ),
 
         error ? h('div', { style: S.error }, error) : null,
@@ -535,7 +560,15 @@ window.__ModuleLoader__.load({
           'div',
           { style: S.list },
           rows.length === 0
-            ? h('div', { style: S.empty }, tab === 'main' ? '没有插件' : '没有已排除的插件')
+            ? h(
+                'div',
+                { style: S.empty },
+                tab === 'main'
+                  ? '没有插件'
+                  : tab === 'excluded'
+                    ? '没有已排除的插件'
+                    : '白名单为空 —— 在插件页签点「禁止懒加载」可加入',
+              )
             : rows.map(renderRow),
         ),
 

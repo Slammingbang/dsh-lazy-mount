@@ -20,6 +20,14 @@ function makeProfile(cfg) {
   return dir
 }
 
+// 与插件 todayKey() 一致：用本地日期，不能用 toISOString()（那是 UTC，
+// 在东八区凌晨会差一天，导致测试误判）
+const localDay = (ms = Date.now()) => {
+  const d = new Date(ms)
+  const p = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
+}
+
 const baseCfg = {
   version: 2, lazyPackages: [], excludedPackages: [], order: [],
   delayMs: 20, timeoutMs: 200, logRetainDays: 7,
@@ -48,7 +56,7 @@ const check = (name, cond) => {
   await new Promise((r) => setTimeout(r, 300))
   const logsDir = join(p, '.dsh-lazy-mount', 'logs')
   const files = existsSync(logsDir) ? readdirSync(logsDir) : []
-  const today = new Date().toISOString().slice(0, 10)
+  const today = localDay()
   console.log('\n场景1 日志开启：', files.join(', ') || '(空)')
   check('apply 痕迹按天分文件 apply-<日期>.log', files.includes(`apply-${today}.log`))
   check('启动日志按天分文件 <日期>.jsonl', files.includes(`${today}.jsonl`))
@@ -85,7 +93,7 @@ const check = (name, cond) => {
   const logsDir = join(p, '.dsh-lazy-mount', 'logs')
   mkdirSync(logsDir, { recursive: true })
   // 造 30 天前的日志两个
-  const old = new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10)
+  const old = localDay(Date.now() - 30 * 86400000)
   writeFileSync(join(logsDir, `${old}.jsonl`), '{}\n')
   writeFileSync(join(logsDir, `apply-${old}.log`), '{}\n')
   // 造遗留 yml
