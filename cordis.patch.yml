@@ -1,0 +1,9 @@
+- insert:
+    - id: lazy-mount
+      name: '@local/dsh-lazy-mount'
+      config:
+        enabled: true
+        delayMs: 5000
+        timeoutMs: 30000
+        logRetainDays: 7
+        packages: []

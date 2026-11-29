@@ -1,0 +1,24 @@
+{
+  "meta": {
+    "title": "Lazy mount",
+    "description": "Choose which plugins load after startup so the window appears sooner. Includes a 7-day startup log."
+  },
+  "lazyMount": {
+    "title": "Lazy mount",
+    "hint": "Plugins with the switch on are not loaded at startup; they mount automatically a few seconds after DSH starts. Restart DSH for changes to take effect.",
+    "refresh": "Refresh",
+    "logs": "Startup log",
+    "enabledCount": "{{n}} plugin(s) deferred",
+    "empty": "No manageable plugins",
+    "noLogs": "No log entries yet",
+    "stateLazy": "Deferred",
+    "stateNormal": "Normal startup",
+    "stateOff": "Disabled",
+    "stateConflict": "Conflict (both)",
+    "hasClient": "has UI",
+    "saved": "Saved. Restart DSH to apply.",
+    "logTitle": "Startup log (7 days)",
+    "close": "Close",
+    "loading": "Loading…"
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "meta": {
+    "title": "懒加载管理",
+    "description": "选择哪些插件延后加载，让窗口更快出现。附带 7 天启动日志。"
+  },
+  "lazyMount": {
+    "title": "懒加载管理",
+    "hint": "打开开关的插件不在启动时加载，DSH 启动后几秒自动挂载。改动需重启 DSH 生效。",
+    "refresh": "刷新",
+    "logs": "启动日志",
+    "enabledCount": "已启用懒加载 {{n}} 个",
+    "empty": "没有可管理的插件",
+    "noLogs": "暂无日志",
+    "stateLazy": "懒加载中",
+    "stateNormal": "正常启动",
+    "stateOff": "未启用",
+    "stateConflict": "状态异常（同时存在）",
+    "hasClient": "有界面",
+    "saved": "已保存，重启 DSH 后生效",
+    "logTitle": "启动日志（保留 7 天）",
+    "close": "关闭",
+    "loading": "加载中…"
+  }
+}

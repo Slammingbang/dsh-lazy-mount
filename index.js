@@ -1,0 +1,1155 @@
+/**
+ * dsh-lazy-mount
+ *
+ * 插件懒加载管理器：可视化开关 + 启动日志
+ *
+ * Host 端职责：
+ *   1. 读取 profile 的 package.json，列出所有插件
+ *   2. 维护「懒加载名单」，持久化到 profile 的 .dsh-lazy-mount/config.json
+ *   3. 开关操作：打开 → 从 bundles 移除并加入懒加载名单；关闭 → 加回 bundles
+ *   4. 启动后延迟挂载懒加载名单里的插件
+ *   5. 记录启动日志（保留 7 天）
+ *   6. 提供 HTTP 路由给前端
+ */
+
+import {
+  existsSync,
+  readFileSync,
+  writeFileSync,
+  mkdirSync,
+  rmSync,
+  readdirSync,
+  unlinkSync,
+} from 'node:fs'
+import { join, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+export const name = 'dsh-lazy-mount'
+
+/**
+ * 可选调试日志：只有显式设置 `DSH_LAZY_MOUNT_DEBUG=1` 时才写盘。
+ * 正常启动的诊断信息已经记录在 `<profile>/.dsh-lazy-mount/logs/<日期>.jsonl`，
+ * 这里只用于排查挂载阶段的细节，默认完全静默。
+ */
+const DEBUG_LOG = join(process.env.DSH_HOME || join(process.env.USERPROFILE || '.', '.dsh'), '.dsh-lazy-mount', 'debug.log')
+const DEBUG_ON = process.env.DSH_LAZY_MOUNT_DEBUG === '1'
+function log(msg) {
+  if (!DEBUG_ON) return
+  try {
+    mkdirSync(dirname(DEBUG_LOG), { recursive: true, mode: 0o700 })
+    writeFileSync(DEBUG_LOG, `[${new Date().toISOString()}] ${msg}\n`, { flag: 'a', encoding: 'utf8' })
+  } catch {}
+}
+
+// ============================================================
+// 路径与配置
+// ============================================================
+
+function resolveProfileDir(ctx) {
+  const env = process.env.DSH_PROFILE_DIR
+  if (typeof env === 'string' && env.length > 0 && existsSync(env)) return env
+
+  try {
+    const loader = ctx?.get?.('loader') ?? ctx?.loader
+    if (loader !== undefined) {
+      for (const entry of loader.entries?.() ?? []) {
+        const p = entry?.options?.config?.path
+        if (typeof p === 'string' && p.includes('cordis.yml')) {
+          const dir = dirname(fileURLToPath(p))
+          if (existsSync(join(dir, 'package.json'))) return dir
+        }
+      }
+    }
+  } catch (e) {
+    log('resolve via loader failed: ' + (e?.message ?? String(e)))
+  }
+
+  try {
+    const cwd = process.cwd()
+    if (existsSync(join(cwd, 'package.json'))) {
+      const pkg = JSON.parse(readFileSync(join(cwd, 'package.json'), 'utf8'))
+      if (pkg?.name === 'dsh-profile-desktop' || pkg?.dsh?.profile) return cwd
+    }
+  } catch (e) {
+    log('resolve via cwd failed: ' + (e?.message ?? String(e)))
+  }
+
+  const home = process.env.DSH_HOME
+  if (typeof home === 'string' && home.length > 0) {
+    const guess = join(home, 'profiles', 'desktop')
+    if (existsSync(guess)) return guess
+  }
+  return undefined
+}
+
+const STATE_DIR = '.dsh-lazy-mount'
+const CONFIG_FILE = 'config.json'
+const LOG_DIR = 'logs'
+const LOG_RETAIN_DAYS = 7
+
+function stateDir(profileDir) {
+  return join(profileDir, STATE_DIR)
+}
+
+function configPath(profileDir) {
+  return join(stateDir(profileDir), CONFIG_FILE)
+}
+
+function logDir(profileDir) {
+  return join(stateDir(profileDir), LOG_DIR)
+}
+
+/**
+ * 懒加载配置。
+ * 结构：{ version: 1, lazyPackages: string[], delayMs, timeoutMs, logRetainDays }
+ */
+function readConfig(profileDir) {
+  const p = configPath(profileDir)
+  const defaults = {
+    version: 2,
+    lazyPackages: [],
+    excludedPackages: [],
+    order: [],
+    delayMs: 5000,
+    timeoutMs: 30000,
+    logRetainDays: LOG_RETAIN_DAYS,
+  }
+  if (!existsSync(p)) return defaults
+  try {
+    const raw = JSON.parse(readFileSync(p, 'utf8'))
+    const strArr = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string') : [])
+    return {
+      ...defaults,
+      ...raw,
+      lazyPackages: strArr(raw.lazyPackages),
+      excludedPackages: strArr(raw.excludedPackages),
+      order: strArr(raw.order),
+    }
+  } catch {
+    return defaults
+  }
+}
+
+function writeConfig(profileDir, cfg) {
+  const dir = stateDir(profileDir)
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  writeFileSync(configPath(profileDir), JSON.stringify(cfg, null, 2), 'utf8')
+}
+
+// ============================================================
+// profile package.json 读写
+// ============================================================
+
+function profilePkgPath(profileDir) {
+  return join(profileDir, 'package.json')
+}
+
+function readProfilePkg(profileDir) {
+  const p = profilePkgPath(profileDir)
+  if (!existsSync(p)) return null
+  try {
+    return JSON.parse(readFileSync(p, 'utf8'))
+  } catch {
+    return null
+  }
+}
+
+function writeProfilePkg(profileDir, pkg) {
+  writeFileSync(profilePkgPath(profileDir), JSON.stringify(pkg, null, 2), 'utf8')
+}
+
+// ============================================================
+// cordis.patch.yml 操作：给懒加载插件加/去 disabled 行
+// ============================================================
+
+const PATCH_FILE = 'cordis.patch.yml'
+const LAZY_BLOCK_START = '# >>> dsh-lazy-mount managed block (do not edit by hand) >>>'
+const LAZY_BLOCK_END = '# <<< dsh-lazy-mount managed block <<<'
+
+function patchPath(profileDir) {
+  return join(profileDir, PATCH_FILE)
+}
+
+function readPatchText(profileDir) {
+  const p = patchPath(profileDir)
+  if (!existsSync(p)) return ''
+  try {
+    return readFileSync(p, 'utf8')
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * 读出插件 bundle patch 里每个 insert 行的 id 与 name。
+ * 用于生成 disabled 行时定位正确的行 id。
+ */
+function readBundleRowIds(profileDir, packageName) {
+  const dir = join(profileDir, 'node_modules', packageName)
+  const pj = join(dir, 'package.json')
+  if (!existsSync(pj)) return []
+  let pkg
+  try {
+    pkg = JSON.parse(readFileSync(pj, 'utf8'))
+  } catch {
+    return []
+  }
+  const decl = pkg?.dsh?.bundle?.patch
+  const files = []
+  if (typeof decl === 'string') files.push(join(dir, decl))
+  else if (Array.isArray(decl)) for (const d of decl) if (typeof d === 'string') files.push(join(dir, d))
+  else files.push(join(dir, 'cordis.patch.yml'))
+
+  const rows = []
+  for (const f of files) {
+    if (!existsSync(f)) continue
+    let text
+    try {
+      text = readFileSync(f, 'utf8')
+    } catch {
+      continue
+    }
+    const lines = text.split('\n')
+    let inInsert = false
+    let insertIndent = -1
+    let cur = null
+    for (const raw of lines) {
+      const line = raw.replace(/\t/g, '  ')
+      const t = line.trim()
+      if (t === '' || t.startsWith('#')) continue
+      const indent = line.length - line.trimStart().length
+      if (/^-?\s*insert:\s*$/.test(t)) {
+        if (cur && cur.id && cur.name) rows.push(cur)
+        cur = null
+        inInsert = true
+        insertIndent = indent
+        continue
+      }
+      if (inInsert && indent <= insertIndent) {
+        if (cur && cur.id && cur.name) rows.push(cur)
+        cur = null
+        inInsert = false
+        if (!t.startsWith('-')) continue
+      }
+      if (!inInsert) continue
+      const idM = /^-\s+id:\s*['"]?([^'"#\s]+)['"]?/.exec(t)
+      if (idM) {
+        if (cur && cur.id && cur.name) rows.push(cur)
+        cur = { id: idM[1], name: undefined }
+        continue
+      }
+      if (!cur) continue
+      const nameM = /^name:\s*['"]?([^'"#\s]+)['"]?/.exec(t)
+      if (nameM) cur.name = nameM[1]
+    }
+    if (cur && cur.id && cur.name) rows.push(cur)
+  }
+  return rows
+}
+
+/**
+ * 从 patch 文本里剥掉本插件管理的块。
+ */
+function stripManagedBlock(text) {
+  const lines = text.split('\n')
+  const out = []
+  let skipping = false
+  for (const line of lines) {
+    if (line.trim() === LAZY_BLOCK_START) {
+      skipping = true
+      continue
+    }
+    if (line.trim() === LAZY_BLOCK_END) {
+      skipping = false
+      continue
+    }
+    if (!skipping) out.push(line)
+  }
+  return out.join('\n')
+}
+
+/**
+ * 懒加载开关的运行时标记名。
+ *
+ * 关键：这里不能用字面量 `disabled: true`。
+ * 字面量禁用只是「启动时不跑」，但 `loader.create()` 新建出来的行会落在
+ * loader 自己的根树里，而不是 profile 的 include 子树里。`configEditor.entries()`
+ * 只认 `parent.tree.ctx.fiber.entry.id === 'include'` 的行，所以新建出来的行
+ * 不算「profile 可配置行」→ `settings.describe()` 永远不会包含该命名空间 →
+ * 插件设置页拿到 `namespaces: []` → 整页只读。
+ *
+ * 改成 `!!js` 表达式后：行始终是 profile 声明的那一行（不新建），
+ * 启动时表达式为 true（禁用），懒加载时把标记置位再 `entry.refresh()`，
+ * 行走正常的激活路径，配置命名空间自然可见、可编辑。
+ */
+const LAZY_FLAG = '__DSH_LAZY_MOUNT__'
+
+function lazyDisabledExpr(rowId) {
+  const key = JSON.stringify(rowId)
+  // 必须走 globalThis 并加 typeof 保护：裸标识符在求值时会抛 ReferenceError，
+  // 而 Cordis 把「表达式抛错」当作 disabled，虽然结果相同但会污染日志。
+  return `!(typeof globalThis !== 'undefined' && globalThis.${LAZY_FLAG} && globalThis.${LAZY_FLAG}[${key}] === true)`
+}
+
+/**
+ * 把懒加载名单写进 cordis.patch.yml 的管理块。
+ * 每个插件生成一条带 `!!js` 表达式的 disabled 行。
+ *
+ * 管理块必须放在文件**最前面**。
+ * 原因：configEditor.edit() 用 `findLastIndex` 挑「与 entry 同 id、同 name」的那一行来写 config。
+ * 如果管理块在末尾，它就会把 `config:` 塞进块里那一行，而本函数下次重写块时会整块剥掉
+ * → 用户配置丢失。把块放最前，块外（后面）由 configEditor 自己维护的 config 行才是它
+ * 最后匹配到的目标，配置就永远不会被本函数碰到。
+ */
+function writeLazyPatch(profileDir, lazyPackages) {
+  const base = stripManagedBlock(readPatchText(profileDir)).replace(/^\s+/, '').replace(/\s+$/, '')
+  const rows = []
+  for (const pkgName of lazyPackages) {
+    const all = readBundleRowIds(profileDir, pkgName)
+    if (all.length === 0) continue
+    // 只禁用「主行」：优先 name 与包名完全相同的行；
+    // 否则取第一行（bundle 的入口行）。
+    // 禁用所有子行会拆散 bundle，导致加载失败。
+    const main =
+      all.find((r) => r.name === pkgName) ??
+      all.find((r) => r.name.startsWith(pkgName + '/')) ??
+      all[0]
+    const expr = lazyDisabledExpr(main.id).replace(/'/g, "''")
+    rows.push(`- id: ${main.id}`)
+    rows.push(`  name: '${main.name.replace(/'/g, "''")}'`)
+    rows.push(`  disabled: !!js '${expr}'`)
+  }
+  let next = base + '\n'
+  if (rows.length > 0) {
+    next = LAZY_BLOCK_START + '\n' + rows.join('\n') + '\n' + LAZY_BLOCK_END + '\n\n' + base + '\n'
+  }
+  writeFileSync(patchPath(profileDir), next, 'utf8')
+  return rows.length > 0
+}
+
+/**
+ * 读出懒加载插件的真实运行状态。
+ *
+ * 新方案下「在 bundles 里」和「已暂停」可以同时成立：bundles 只负责让插件市场和
+ * 设置页认为它已启用（否则设置页会变只读），真正是否加载由 cordis.patch.yml 里
+ * 那条 `disabled: !!js ...` 表达式决定。所以状态必须从 Loader 的活行上读，不能靠
+ * 「是否在 bundles」推测。
+ *
+ * @param ctx Host 上下文
+ * @param profileDir profile 目录
+ * @param packageNames 要查询的包名
+ * @returns { [packageName]: { row: string, paused: boolean, running: boolean } }
+ */
+function readRuntimeState(ctx, profileDir, packageNames) {
+  const loader = ctx.get?.('loader') ?? ctx.loader
+  const result = {}
+  if (loader === undefined || typeof loader.entries !== 'function') return result
+
+  const entries = [...loader.entries()]
+
+  for (const pkgName of packageNames) {
+    const rows = readBundleRowIds(profileDir, pkgName)
+    if (rows.length === 0) {
+      result[pkgName] = { row: '', paused: false, running: false, missing: true }
+      continue
+    }
+    // 与 writeLazyPatch 的选择规则保持一致：只关心 bundle 的主行
+    const main =
+      rows.find((r) => r.name === pkgName) ??
+      rows.find((r) => r.name.startsWith(pkgName + '/')) ??
+      rows[0]
+
+    const found = entries.filter((e) => e.options?.id === main.id)
+    const profileRow = found.find((e) => e?.parent?.tree?.ctx?.fiber?.entry?.options?.id === 'include')
+    const entry = profileRow ?? found[0]
+    if (entry === undefined) {
+      result[pkgName] = { row: main.id, paused: true, running: false, absent: true }
+      continue
+    }
+    // entry.disabled 是 getter：会重新求值 !!js 表达式，反映这一刻的真实状态
+    const disabled = Boolean(entry.disabled)
+    const running = !disabled && entry.fiber !== undefined && entry.fiber.uid !== undefined
+    result[pkgName] = { row: main.id, paused: disabled || !running, running }
+  }
+  return result
+}
+
+function getBundles(profileDir) {
+  const pkg = readProfilePkg(profileDir)
+  const b = pkg?.dsh?.profile?.bundles
+  return Array.isArray(b) ? b.filter((x) => typeof x === 'string') : []
+}
+
+function setBundles(profileDir, bundles) {
+  const pkg = readProfilePkg(profileDir)
+  if (pkg === null) return false
+  if (pkg.dsh === undefined) pkg.dsh = {}
+  if (pkg.dsh.profile === undefined) pkg.dsh.profile = {}
+  pkg.dsh.profile.bundles = bundles
+  writeProfilePkg(profileDir, pkg)
+  return true
+}
+
+/**
+ * 列出 profile 已安装的插件（node_modules 下带 dsh.bundle 或 dsh.client 的包）。
+ */
+/**
+ * 不可参与懒加载的包：
+ *   1. DSH 官方核心包（@deepseek-ai/*）—— 启动必需
+ *   2. 本插件自己 —— 否则无法管理
+ *   3. 插件管理器（dshmarket）—— 关掉就没法管理插件
+ */
+const UNMANAGEABLE_PREFIXES = ['@deepseek-ai/']
+const UNMANAGEABLE_NAMES = new Set([
+  'dsh-lazy-mount',
+  '@local/dsh-lazy-mount',
+  'dshmarket',
+  // mnemon 的 bundle 用 JS 表达式读主行的 disabled 状态，
+  // 外部禁用主行会让表达式求值崩溃（Cannot read properties of undefined）。
+  'dsh-mnemon',
+])
+
+function isManageable(packageName) {
+  if (typeof packageName !== 'string' || packageName === '') return false
+  if (UNMANAGEABLE_NAMES.has(packageName)) return false
+  for (const prefix of UNMANAGEABLE_PREFIXES) {
+    if (packageName.startsWith(prefix)) return false
+  }
+  return true
+}
+
+function readPluginMeta(dir, name, pkg) {
+  // 名称/描述：优先 zh，其次 en
+  let title = name
+  let description = typeof pkg?.description === 'string' ? pkg.description : ''
+  for (const loc of ['zh', 'en']) {
+    const f = join(dir, 'locale', `${loc}.json`)
+    if (!existsSync(f)) continue
+    try {
+      const j = JSON.parse(readFileSync(f, 'utf8'))
+      const m = j?.meta
+      if (m !== undefined) {
+        if (typeof m.title === 'string' && m.title.trim() !== '') title = m.title.trim()
+        if (typeof m.description === 'string' && m.description.trim() !== '') description = m.description.trim()
+        if (loc === 'zh') break
+      }
+    } catch {}
+  }
+  // 图标：读成 data URL 直接内联（DSH 的 /plugins asset 路由要求包导出 ./assets/*，
+  // 大多数插件只有 ./icon，所以这里自己读文件转 base64）
+  let iconRel
+  if (typeof pkg?.icon === 'string') iconRel = pkg.icon
+  else if (typeof pkg?.exports?.['./icon'] === 'string') iconRel = pkg.exports['./icon']
+  else if (pkg?.exports?.['./icon']?.default && typeof pkg.exports['./icon'].default === 'string') {
+    iconRel = pkg.exports['./icon'].default
+  }
+
+  let iconUrl
+  if (typeof iconRel === 'string') {
+    const rel = iconRel.replace(/^\.\//, '').replace(/\\/g, '/')
+    const full = join(dir, rel)
+    if (existsSync(full)) {
+      try {
+        const ext = (rel.split('.').pop() || '').toLowerCase()
+        const mime =
+          ext === 'svg' ? 'image/svg+xml'
+          : ext === 'png' ? 'image/png'
+          : ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg'
+          : ext === 'webp' ? 'image/webp'
+          : ext === 'gif' ? 'image/gif'
+          : undefined
+        if (mime !== undefined) {
+          const buf = readFileSync(full)
+          // 限制 256KB，避免响应过大
+          if (buf.length <= 256 * 1024) {
+            iconUrl = `data:${mime};base64,${buf.toString('base64')}`
+          }
+        }
+      } catch {}
+    }
+  }
+  return { title, description, iconUrl }
+}
+
+function listInstalledPlugins(profileDir) {
+  const bundles = getBundles(profileDir)
+  const nm = join(profileDir, 'node_modules')
+  const out = []
+
+  for (const name of bundles) {
+    if (!isManageable(name)) continue
+    const dir = join(nm, name)
+    const pj = join(dir, 'package.json')
+    if (!existsSync(pj)) {
+      out.push({
+        name,
+        version: '?',
+        displayName: name,
+        description: '',
+        iconUrl: undefined,
+        hasBundle: false,
+        hasClient: false,
+        missing: true,
+      })
+      continue
+    }
+    let pkg
+    try {
+      pkg = JSON.parse(readFileSync(pj, 'utf8'))
+    } catch {
+      out.push({ name, version: '?', displayName: name, description: '', iconUrl: undefined, hasBundle: false, hasClient: false })
+      continue
+    }
+    const meta = readPluginMeta(dir, name, pkg)
+    out.push({
+      name,
+      version: pkg.version ?? '?',
+      displayName: meta.title,
+      description: meta.description,
+      iconUrl: meta.iconUrl,
+      hasBundle: pkg?.dsh?.bundle !== undefined,
+      hasClient: pkg?.dsh?.client !== undefined,
+    })
+  }
+  return out
+}
+
+// ============================================================
+// 启动日志（按天分文件，保留 N 天）
+// ============================================================
+
+function todayKey() {
+  const d = new Date()
+  const p = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
+}
+
+/**
+ * Host 进程已运行时长（毫秒）。
+ * 用于把启动日志和「窗口可见」的测量口径对齐：窗口计时从 exe 启动算起，
+ * process.uptime() 从 host 进程启动算起，两者相差约 0.2s 可忽略。
+ * 有了这个字段，任何一次记录都能直接读出「host 起来第几秒才唤醒」。
+ */
+function hostUptimeMs() {
+  try {
+    return Math.round(process.uptime() * 1000)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 当前 Loader 树里「已启动 / 未启动」的行数快照（只读）。
+ * 用来判断 host 启动被谁拖住：apply 时如果 total 远大于 active，
+ * 说明大量插件还没启动完，窗口必然还没出来（窗口在 host 全部就绪后才 show）。
+ */
+function loaderStats(ctx) {
+  try {
+    const loader = ctx.get?.('loader') ?? ctx.loader
+    if (loader === undefined || typeof loader.entries !== 'function') return null
+    const entries = [...loader.entries()]
+    let active = 0
+    for (const entry of entries) if (entry.fiber !== undefined) active++
+    return { total: entries.length, active, pending: entries.length - active }
+  } catch {
+    return null
+  }
+}
+
+function appendStartupLog(profileDir, record) {
+  try {
+    const dir = logDir(profileDir)
+    mkdirSync(dir, { recursive: true, mode: 0o700 })
+    const file = join(dir, `${todayKey()}.jsonl`)
+    writeFileSync(file, JSON.stringify(record) + '\n', { flag: 'a', encoding: 'utf8' })
+  } catch (e) {
+    log('appendStartupLog failed: ' + (e?.message ?? String(e)))
+  }
+}
+
+function pruneOldLogs(profileDir, retainDays) {
+  try {
+    const dir = logDir(profileDir)
+    if (!existsSync(dir)) return
+    const cutoff = Date.now() - retainDays * 24 * 60 * 60 * 1000
+    for (const f of readdirSync(dir)) {
+      if (!f.endsWith('.jsonl')) continue
+      const dateStr = f.replace('.jsonl', '')
+      const t = Date.parse(dateStr + 'T00:00:00')
+      if (Number.isFinite(t) && t < cutoff) {
+        try { unlinkSync(join(dir, f)) } catch {}
+      }
+    }
+  } catch {}
+}
+
+function readLogs(profileDir, retainDays) {
+  const dir = logDir(profileDir)
+  if (!existsSync(dir)) return []
+  const cutoff = Date.now() - retainDays * 24 * 60 * 60 * 1000
+  const rows = []
+  for (const f of readdirSync(dir)) {
+    if (!f.endsWith('.jsonl')) continue
+    const dateStr = f.replace('.jsonl', '')
+    const t = Date.parse(dateStr + 'T00:00:00')
+    if (Number.isFinite(t) && t < cutoff) continue
+    try {
+      const text = readFileSync(join(dir, f), 'utf8')
+      for (const line of text.split('\n')) {
+        if (line.trim() === '') continue
+        try {
+          rows.push(JSON.parse(line))
+        } catch {}
+      }
+    } catch {}
+  }
+  rows.sort((a, b) => (b.at ?? 0) - (a.at ?? 0))
+  return rows
+}
+
+// ============================================================
+// 懒加载挂载
+// ============================================================
+
+function extractPatchText(packageRoot) {
+  const pkgPath = join(packageRoot, 'package.json')
+  if (!existsSync(pkgPath)) return null
+  let pkg
+  try {
+    pkg = JSON.parse(readFileSync(pkgPath, 'utf8'))
+  } catch {
+    return null
+  }
+  const decl = pkg?.dsh?.bundle?.patch
+  const files = []
+  if (typeof decl === 'string') files.push(join(packageRoot, decl))
+  else if (Array.isArray(decl)) for (const d of decl) if (typeof d === 'string') files.push(join(packageRoot, d))
+  else files.push(join(packageRoot, 'cordis.patch.yml'))
+
+  const texts = []
+  for (const f of files) {
+    try {
+      texts.push(readFileSync(f, 'utf8'))
+    } catch {
+      return null
+    }
+  }
+  return texts.join('\n')
+}
+
+function parseInsertRows(patchText) {
+  const rows = []
+  const lines = patchText.split('\n')
+  let cur = null
+  let inInsert = false
+  let insertIndent = -1
+  for (const raw of lines) {
+    const line = raw.replace(/\t/g, '  ')
+    const t = line.trim()
+    if (t === '' || t.startsWith('#')) continue
+    const indent = line.length - line.trimStart().length
+
+    if (/^-?\s*insert:\s*$/.test(t)) {
+      if (cur && cur.id && cur.name) rows.push(cur)
+      cur = null
+      inInsert = true
+      insertIndent = indent
+      continue
+    }
+    if (inInsert && indent <= insertIndent) {
+      if (cur && cur.id && cur.name) rows.push(cur)
+      cur = null
+      inInsert = false
+      if (!t.startsWith('-')) continue
+    }
+    if (!inInsert) continue
+
+    const idM = /^-\s+id:\s*['"]?([^'"#\s]+)['"]?/.exec(t)
+    if (idM) {
+      if (cur && cur.id && cur.name) rows.push(cur)
+      cur = { id: idM[1], name: undefined }
+      continue
+    }
+    if (!cur) continue
+    const nameM = /^name:\s*['"]?([^'"#\s]+)['"]?/.exec(t)
+    if (nameM) cur.name = nameM[1]
+  }
+  if (cur && cur.id && cur.name) rows.push(cur)
+  return rows
+}
+
+/**
+ * 让一条已存在的 disabled 行启动起来。
+ *
+ * 不能用 `loader.create()`：新建的行会落在 loader 的根树里，不是 profile 的
+ * include 子树，`configEditor.entries()` 不认它 → 设置页只读。
+ * 这里改成：置运行时标记 → 该行的 `!!js` disabled 表达式求值为 false →
+ * `entry.refresh()` 走正常激活路径。行仍是 profile 声明的那一行，配置可编辑。
+ */
+async function mountPackage(ctx, profileDir, packageName, timeoutMs) {
+  const packageRoot = join(profileDir, 'node_modules', packageName)
+  if (!existsSync(packageRoot)) {
+    return { ok: false, reason: 'not installed' }
+  }
+  const loader = ctx.get?.('loader') ?? ctx.loader
+  if (loader === undefined || typeof loader.entries !== 'function') {
+    return { ok: false, reason: 'loader unavailable' }
+  }
+
+  const patchText = extractPatchText(packageRoot)
+  if (patchText === null) return { ok: false, reason: 'patch unreadable' }
+
+  const rows = parseInsertRows(patchText)
+  if (rows.length === 0) return { ok: false, reason: 'no insert rows' }
+
+  // 只激活 bundle 的主行（与 writeLazyPatch 的选择规则保持一致）
+  const main =
+    rows.find((r) => r.name === packageName) ??
+    rows.find((r) => r.name.startsWith(packageName + '/')) ??
+    rows[0]
+
+  const flags = (globalThis[LAZY_FLAG] ??= {})
+  flags[main.id] = true
+
+  // 在 loader 的整棵树里找这一行（options.id 是树内局部 id，就是 patch 里的 row id）。
+  // 必须优先选 profile include 子树里的那行：只有它的 parent.tree.ctx.fiber.entry.id
+  // 是 'include'，才被 configEditor.entries() 认作「profile 可配置行」，
+  // 设置页才能拿到命名空间并允许编辑。
+  const isProfileRow = (e) => e?.parent?.tree?.ctx?.fiber?.entry?.options?.id === 'include'
+  const sameId = [...loader.entries()].filter((e) => e.options?.id === main.id)
+  const profileRows = sameId.filter(isProfileRow)
+  const found = profileRows.length > 0 ? profileRows : sameId
+  // preActive = 唤醒前这一行是否已经有 fiber。
+  // 写进启动日志，用来证明「启动时确实没加载」：
+  //   冷启动 → false（这次是我们把它拉起来的）
+  //   热重载/重复唤醒 → true
+  const preActive = found.some((e) => e.fiber !== undefined)
+  if (found.length === 0) {
+    return { ok: false, reason: `row "${main.id}" not found in loader tree`, preActive: false, rows: 0 }
+  }
+  // 已启动的行（fiber 还在）无需再 refresh，避免重复初始化。
+  const pending = found.filter((e) => e.fiber === undefined)
+  if (pending.length === 0) {
+    return {
+      ok: true,
+      created: found.map((e) => ({ id: e.id, name: e.options?.name })),
+      already: true,
+      preActive: true,
+      rows: found.length,
+    }
+  }
+
+  const started = []
+  try {
+    for (const entry of pending) {
+      if (typeof entry.refresh === 'function') {
+        await entry.refresh()
+      }
+      if (entry.fiber !== undefined && typeof entry.fiber.await === 'function') {
+        await Promise.race([
+          entry.fiber.await(),
+          new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), timeoutMs)),
+        ])
+      }
+      started.push({ id: entry.id, name: entry.options?.name })
+    }
+  } catch (error) {
+    for (const entry of pending) {
+      try { entry.fiber?.dispose?.() } catch {}
+    }
+    delete flags[main.id]
+    return {
+      ok: false,
+      reason: 'refresh: ' + (error?.message ?? String(error)),
+      preActive,
+      rows: found.length,
+      pending: pending.length,
+    }
+  }
+  return { ok: true, created: started, preActive, rows: found.length, pending: pending.length }
+}
+
+// ============================================================
+// HTTP 路由
+// ============================================================
+
+const ROUTE_PREFIX = '/api/dsh-lazy-mount'
+
+function jsonResponse(res, status, body) {
+  const text = JSON.stringify(body)
+  res.statusCode = status
+  res.setHeader('content-type', 'application/json; charset=utf-8')
+  res.setHeader('cache-control', 'no-store')
+  res.end(text)
+}
+
+async function readBody(req) {
+  return new Promise((resolve) => {
+    let data = ''
+    req.on('data', (c) => {
+      data += c
+      if (data.length > 1e6) req.destroy()
+    })
+    req.on('end', () => resolve(data))
+    req.on('error', () => resolve(''))
+  })
+}
+
+function mountRoutes(ctx, profileDir, getRuntime) {
+  return ctx.inject(['webServer'], (sctx) => {
+    const handler = async (req, res) => {
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+      const path = url.pathname
+
+      try {
+        // GET /api/dsh-lazy-mount/state
+        if (path === ROUTE_PREFIX + '/state' && req.method === 'GET') {
+          const cfg = readConfig(profileDir)
+          const bundles = getBundles(profileDir)
+          const installed = listInstalledPlugins(profileDir)
+          // 懒加载名单里但不在 bundles 的插件也要列出（否则关不掉）
+          const listed = new Set(installed.map((x) => x.name))
+          const nm = join(profileDir, 'node_modules')
+          for (const pkgName of cfg.lazyPackages ?? []) {
+            if (!isManageable(pkgName)) continue
+            if (listed.has(pkgName)) continue
+            const dir = join(nm, pkgName)
+            const pj = join(dir, 'package.json')
+            if (!existsSync(pj)) continue
+            let pkg
+            try {
+              pkg = JSON.parse(readFileSync(pj, 'utf8'))
+            } catch {
+              continue
+            }
+            const meta = readPluginMeta(dir, pkgName, pkg)
+            installed.push({
+              name: pkgName,
+              version: pkg.version ?? '?',
+              displayName: meta.title,
+              description: meta.description,
+              iconUrl: meta.iconUrl,
+              hasBundle: pkg?.dsh?.bundle !== undefined,
+              hasClient: pkg?.dsh?.client !== undefined,
+              lazyOnly: true,
+            })
+          }
+          // 稳定排序：用 config.order 记住首次出现顺序，新插件追加到末尾
+          const order = Array.isArray(cfg.order) ? cfg.order : []
+          const known = new Set(order)
+          const newOnes = installed.map((x) => x.name).filter((n) => !known.has(n))
+          const nextOrder = [...order.filter((n) => installed.some((x) => x.name === n)), ...newOnes]
+          if (nextOrder.length !== order.length || nextOrder.some((n, i) => n !== order[i])) {
+            cfg.order = nextOrder
+            writeConfig(profileDir, cfg)
+          }
+          const rank = new Map(nextOrder.map((n, i) => [n, i]))
+          installed.sort((a, b) => (rank.get(a.name) ?? 1e9) - (rank.get(b.name) ?? 1e9))
+
+          const excluded = new Set(cfg.excludedPackages ?? [])
+          for (const p of installed) p.excluded = excluded.has(p.name)
+
+          // 真实运行状态（懒加载仅存在于 patch 的 disabled 表达式里，不能从 bundles 推）
+          const runtime = readRuntimeState(ctx, profileDir, installed.map((p) => p.name))
+          for (const p of installed) p.runtime = runtime[p.name] ?? null
+
+          return jsonResponse(res, 200, {
+            ok: true,
+            config: cfg,
+            bundles,
+            installed,
+          })
+        }
+
+        // POST /api/dsh-lazy-mount/toggle  { package, lazy: boolean }
+        if (path === ROUTE_PREFIX + '/toggle' && req.method === 'POST') {
+          const body = await readBody(req)
+          let payload
+          try {
+            payload = JSON.parse(body || '{}')
+          } catch {
+            return jsonResponse(res, 400, { ok: false, error: 'invalid json' })
+          }
+          const pkg = typeof payload.package === 'string' ? payload.package : ''
+          const wantLazy = payload.lazy === true
+          if (pkg === '') return jsonResponse(res, 400, { ok: false, error: 'package required' })
+          if (!isManageable(pkg)) {
+            return jsonResponse(res, 400, {
+              ok: false,
+              error: '该插件不可设为懒加载（官方核心包或管理必需）',
+            })
+          }
+
+          const cfg = readConfig(profileDir)
+          let bundles = getBundles(profileDir)
+          const inLazy = cfg.lazyPackages.includes(pkg)
+          const inBundles = bundles.includes(pkg)
+
+          // 新方案：不改 bundles（保持插件市场认为「已启用」，设置页可编辑），
+          // 而是在 cordis.patch.yml 里给对应行写 disabled: true
+          if (wantLazy) {
+            if (!inLazy) cfg.lazyPackages.push(pkg)
+            // 确保在 bundles 里（否则市场判定未启用）
+            if (!inBundles) {
+              bundles = [...bundles, pkg]
+              if (!setBundles(profileDir, bundles)) {
+                return jsonResponse(res, 500, { ok: false, error: 'cannot write package.json' })
+              }
+            }
+            writeConfig(profileDir, cfg)
+            writeLazyPatch(profileDir, cfg.lazyPackages)
+            return jsonResponse(res, 200, {
+              ok: true,
+              restartRequired: true,
+              message: '已加入懒加载（插件仍在列表中，配置可正常编辑），重启 DSH 后生效',
+              config: cfg,
+              bundles,
+            })
+          } else {
+            cfg.lazyPackages = cfg.lazyPackages.filter((x) => x !== pkg)
+            writeConfig(profileDir, cfg)
+            writeLazyPatch(profileDir, cfg.lazyPackages)
+            return jsonResponse(res, 200, {
+              ok: true,
+              restartRequired: true,
+              message: '已移出懒加载，重启 DSH 后恢复为正常启动',
+              config: cfg,
+              bundles,
+            })
+          }
+        }
+
+        // POST /api/dsh-lazy-mount/exclude  { package, excluded: boolean }
+        if (path === ROUTE_PREFIX + '/exclude' && req.method === 'POST') {
+          const body = await readBody(req)
+          let payload
+          try {
+            payload = JSON.parse(body || '{}')
+          } catch {
+            return jsonResponse(res, 400, { ok: false, error: 'invalid json' })
+          }
+          const pkg = typeof payload.package === 'string' ? payload.package : ''
+          const wantExcluded = payload.excluded === true
+          if (pkg === '') return jsonResponse(res, 400, { ok: false, error: 'package required' })
+
+          const cfg = readConfig(profileDir)
+          const set = new Set(cfg.excludedPackages ?? [])
+          if (wantExcluded) set.add(pkg)
+          else set.delete(pkg)
+          cfg.excludedPackages = [...set]
+          writeConfig(profileDir, cfg)
+
+          return jsonResponse(res, 200, {
+            ok: true,
+            excluded: wantExcluded,
+            message: wantExcluded ? '已排除，不再显示在常用列表' : '已恢复显示',
+            config: cfg,
+          })
+        }
+
+        // GET /api/dsh-lazy-mount/logs
+        if (path === ROUTE_PREFIX + '/logs' && req.method === 'GET') {
+          const cfg = readConfig(profileDir)
+          const rows = readLogs(profileDir, cfg.logRetainDays ?? LOG_RETAIN_DAYS)
+          return jsonResponse(res, 200, { ok: true, logs: rows })
+        }
+
+        // POST /api/dsh-lazy-mount/remount  { package }
+        if (path === ROUTE_PREFIX + '/remount' && req.method === 'POST') {
+          const body = await readBody(req)
+          let payload
+          try {
+            payload = JSON.parse(body || '{}')
+          } catch {
+            return jsonResponse(res, 400, { ok: false, error: 'invalid json' })
+          }
+          const pkg = typeof payload.package === 'string' ? payload.package : ''
+          if (pkg === '') return jsonResponse(res, 400, { ok: false, error: 'package required' })
+          const cfg = readConfig(profileDir)
+          const r = await mountPackage(ctx, profileDir, pkg, cfg.timeoutMs ?? 30000)
+          return jsonResponse(res, r.ok ? 200 : 500, r)
+        }
+
+        return jsonResponse(res, 404, { ok: false, error: 'not found' })
+      } catch (error) {
+        return jsonResponse(res, 500, { ok: false, error: String(error?.message ?? error) })
+      }
+    }
+
+    sctx.effect(
+      () =>
+        sctx.webServer.register({
+          kind: 'prefix',
+          path: ROUTE_PREFIX,
+          handler: (req, res) => handler(req, res),
+        }),
+      'lazy-mount: routes',
+    )
+  })
+}
+
+// ============================================================
+// 插件入口
+// ============================================================
+
+export function apply(ctx, config) {
+  log('APPLY')
+
+  const profileDir = resolveProfileDir(ctx)
+  log('profileDir=' + String(profileDir))
+  if (profileDir === undefined) {
+    log('FATAL: cannot resolve profile dir')
+    return
+  }
+
+  const cfg = readConfig(profileDir)
+  log('config=' + JSON.stringify(cfg))
+
+  // 配置来自 profile patch 时以 patch 为准（首次运行写盘）
+  if (config !== undefined && typeof config === 'object') {
+    let changed = false
+    if (typeof config.delayMs === 'number' && config.delayMs !== cfg.delayMs) {
+      cfg.delayMs = config.delayMs
+      changed = true
+    }
+    if (typeof config.timeoutMs === 'number' && config.timeoutMs !== cfg.timeoutMs) {
+      cfg.timeoutMs = config.timeoutMs
+      changed = true
+    }
+    if (typeof config.logRetainDays === 'number' && config.logRetainDays !== cfg.logRetainDays) {
+      cfg.logRetainDays = config.logRetainDays
+      changed = true
+    }
+    if (Array.isArray(config.packages) && config.packages.length > 0) {
+      for (const p of config.packages) {
+        if (typeof p === 'string' && !cfg.lazyPackages.includes(p)) {
+          cfg.lazyPackages.push(p)
+          changed = true
+        }
+      }
+    }
+    if (changed) writeConfig(profileDir, cfg)
+  }
+
+  // 清理过期日志
+  pruneOldLogs(profileDir, cfg.logRetainDays ?? LOG_RETAIN_DAYS)
+
+  // 清理名单里已不可管理的包（例如 dsh-mnemon）
+  const filteredLazy = cfg.lazyPackages.filter((p) => isManageable(p))
+  if (filteredLazy.length !== cfg.lazyPackages.length) {
+    log('dropped unmanageable from lazy list: ' + JSON.stringify(cfg.lazyPackages.filter((p) => !isManageable(p))))
+    cfg.lazyPackages = filteredLazy
+    writeConfig(profileDir, cfg)
+  }
+
+  // 同步 cordis.patch.yml 的 disabled 块（迁移旧配置：把从 bundles 移除的插件加回来）
+  try {
+    const bundles = getBundles(profileDir)
+    let changed = false
+    for (const p of cfg.lazyPackages) {
+      if (!bundles.includes(p) && isManageable(p)) {
+        bundles.push(p)
+        changed = true
+      }
+    }
+    if (changed) {
+      setBundles(profileDir, bundles)
+      log('migrated lazy packages back into bundles')
+    }
+    writeLazyPatch(profileDir, cfg.lazyPackages)
+    log('patch synced for ' + cfg.lazyPackages.length + ' package(s)')
+  } catch (e) {
+    log('patch sync failed: ' + (e?.message ?? String(e)))
+  }
+
+  // 注册 HTTP 路由
+  mountRoutes(ctx, profileDir, () => cfg)
+
+  // 启动后延迟挂载
+  const packages = cfg.lazyPackages
+  // apply 这一刻 host 已经起来多久 —— 和「窗口可见」同一口径，便于对齐时间线
+  const hostUptimeAtApply = hostUptimeMs()
+  const loaderAtApply = loaderStats(ctx)
+  if (packages.length === 0) {
+    log('no lazy packages')
+    appendStartupLog(profileDir, {
+      at: Date.now(),
+      event: 'startup',
+      lazyCount: 0,
+      results: [],
+      note: 'no lazy packages',
+      hostUptimeMsAtApply: hostUptimeAtApply,
+      hostPid: process.pid,
+      loaderAtApply,
+    })
+    return
+  }
+
+  const delayMs = cfg.delayMs ?? 5000
+  const timeoutMs = cfg.timeoutMs ?? 30000
+  const startedAt = Date.now()
+  const mounted = []
+
+  ctx.effect(() => {
+    let cancelled = false
+    const timer = setTimeout(() => {
+      log('TIMER FIRED')
+      if (cancelled) return
+      void (async () => {
+        const results = []
+        for (const pkg of packages) {
+          if (cancelled) break
+          const t0 = Date.now()
+          const uptimeBefore = hostUptimeMs()
+          let r
+          try {
+            r = await mountPackage(ctx, profileDir, pkg, timeoutMs)
+          } catch (error) {
+            r = { ok: false, reason: String(error?.message ?? error) }
+          }
+          const ms = Date.now() - t0
+          results.push({
+            package: pkg,
+            ok: r.ok,
+            ms,
+            reason: r.reason ?? '',
+            // preActive=false 即「唤醒前该行没有 fiber」，是冷启动确实被延迟的证据；
+            // true 说明启动时已经加载过（或重复唤醒），这时 ms 通常只有个位数。
+            preActive: r.preActive ?? null,
+            already: r.already ?? null,
+            rows: r.rows ?? null,
+            pending: r.pending ?? null,
+            hostUptimeMsBefore: uptimeBefore,
+            hostUptimeMsAfter: hostUptimeMs(),
+          })
+          log(`${pkg}: ${r.ok ? 'OK' : 'FAIL'} ${ms}ms ${r.reason ?? ''}`)
+          if (r.ok) mounted.push(...(r.created ?? []))
+        }
+        appendStartupLog(profileDir, {
+          at: Date.now(),
+          event: 'lazy-mount',
+          delayMs,
+          startedAt,
+          lazyCount: packages.length,
+          results,
+          hostUptimeMsAtApply: hostUptimeAtApply,
+          hostUptimeMsAtWakeDone: hostUptimeMs(),
+          hostPid: process.pid,
+          // apply 时 / 唤醒完成时的 Loader 负载：pending 越大说明唤醒得越早，
+          // 窗口还在等这些行加载，延迟就没起到「等窗口先出来」的作用。
+          loaderAtApply,
+          loaderAtWakeDone: loaderStats(ctx),
+        })
+      })()
+    }, delayMs)
+
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+      const loader = ctx.get?.('loader') ?? ctx.loader
+      for (const m of mounted) {
+        try { loader?.resolve?.(m.id)?.dispose?.() } catch {}
+      }
+    }
+  }, 'lazy-mount: deferred activation')
+}
