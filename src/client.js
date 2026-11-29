@@ -203,6 +203,31 @@ window.__ModuleLoader__.load({
       logRow: { display: 'flex', gap: 10, fontSize: 11, padding: '4px 0' },
       logTime: { opacity: 0.5, flexShrink: 0, fontVariantNumeric: 'tabular-nums' },
       logSum: { opacity: 0.8 },
+      // —— 日志可视化：每次启动展开成一张卡片，逐包显示耗时与成功与否 ——
+      logCard: {
+        border: '1px solid var(--dsh-border, rgba(128,128,128,0.25))',
+        borderRadius: 6,
+        padding: '8px 10px',
+        marginBottom: 8,
+        fontSize: 11,
+      },
+      logCardHead: {
+        display: 'flex',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        marginBottom: 6,
+        gap: 8,
+      },
+      logPkgList: { display: 'flex', flexDirection: 'column', gap: 3 },
+      logPkgRow: { display: 'flex', alignItems: 'center', gap: 8 },
+      logPkgName: { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+      logPkgMs: { flexShrink: 0, opacity: 0.6, fontVariantNumeric: 'tabular-nums', minWidth: 46, textAlign: 'right' },
+      barTrack: { flexShrink: 0, width: 70, height: 6, background: 'rgba(128,128,128,0.2)', borderRadius: 3, overflow: 'hidden' },
+      barFill: { height: '100%', borderRadius: 3 },
+      badgeOk: { color: '#16a34a', flexShrink: 0 },
+      badgeFail: { color: '#dc2626', flexShrink: 0 },
+      badgeWarn: { color: '#d97706', flexShrink: 0 },
+      hint: { fontSize: 11, opacity: 0.65, lineHeight: 1.5 },
     }
 
     function LazyMountSection() {
@@ -218,6 +243,8 @@ window.__ModuleLoader__.load({
       const [tab, setTab] = useState('main')
       const [logs, setLogs] = useState(null)
       const [showLogs, setShowLogs] = useState(false)
+      // 已知不能懒加载的插件及原因，由 /state 提供
+      const [knownIncompatible, setKnownIncompatible] = useState([])
 
       const reload = useCallback(async () => {
         setError('')
@@ -226,6 +253,7 @@ window.__ModuleLoader__.load({
           setConfig(data.config ?? { lazyPackages: [], excludedPackages: [] })
           setBundles(Array.isArray(data.bundles) ? data.bundles : [])
           setInstalled(Array.isArray(data.installed) ? data.installed : [])
+          setKnownIncompatible(Array.isArray(data.knownIncompatible) ? data.knownIncompatible : [])
         } catch (e) {
           setError(String(e?.message ?? e))
         } finally {
@@ -290,6 +318,31 @@ window.__ModuleLoader__.load({
       const lazySet = useMemo(
         () => new Set(Array.isArray(config.lazyPackages) ? config.lazyPackages : []),
         [config.lazyPackages],
+      )
+      const noLazySet = useMemo(
+        () => new Set(Array.isArray(config.noLazyPackages) ? config.noLazyPackages : []),
+        [config.noLazyPackages],
+      )
+      // 后端 /state 返回的已知不兼容名单（含原因），按包名索引
+      const knownIncompatibleOf = useCallback(
+        (pkgName) => (knownIncompatible ?? []).find((x) => x.name === pkgName) ?? null,
+        [knownIncompatible],
+      )
+      const setNoLazy = useCallback(
+        async (pkgName, wantBlocked) => {
+          setBusy(pkgName)
+          setError('')
+          try {
+            const r = await apiPost('/noLazy', { package: pkgName, blocked: wantBlocked })
+            setToast(r.message ?? '已保存')
+            await reload()
+          } catch (e) {
+            setError(String(e?.message ?? e))
+          } finally {
+            setBusy('')
+          }
+        },
+        [reload],
       )
       const bundleSet = useMemo(() => new Set(bundles), [bundles])
 
@@ -364,6 +417,14 @@ window.__ModuleLoader__.load({
               { style: S.pkgMeta },
               `${p.name} · v${p.version}` + (p.hasClient ? ' · 有界面' : '') + ' · ' + meta,
             ),
+            // 已知不能懒加载的插件：说明原因，避免用户反复尝试
+            knownIncompatibleOf(p.name)
+              ? h(
+                  'div',
+                  { style: { ...S.pkgMeta, color: '#d97706' } },
+                  `⚠ ${knownIncompatibleOf(p.name).reason}`,
+                )
+              : null,
           ),
           // 排除 / 恢复按钮
           h(
@@ -377,6 +438,30 @@ window.__ModuleLoader__.load({
             },
             isExcludedTab ? '恢复' : '排除',
           ),
+          // 白名单按钮：把「此插件不能懒加载」的结论写进 config.noLazyPackages
+          noLazySet.has(p.name)
+            ? h(
+                'button',
+                {
+                  type: 'button',
+                  disabled: isBusy,
+                  style: S.iconBtn,
+                  title: '已在白名单中，点击解除（解除后仍不可懒加载则说明是内置限制）',
+                  onClick: () => void setNoLazy(p.name, false),
+                },
+                '白名单中',
+              )
+            : h(
+                'button',
+                {
+                  type: 'button',
+                  disabled: isBusy,
+                  style: S.iconBtn,
+                  title: '标记为「不能懒加载」，写进 config.noLazyPackages，以后不再被设为懒加载',
+                  onClick: () => void setNoLazy(p.name, true),
+                },
+                '禁止懒加载',
+              ),
           // 懒加载开关（排除页也保留，方便直接切换）
           h(
             'button',
@@ -471,22 +556,69 @@ window.__ModuleLoader__.load({
                   : h(
                       'div',
                       { style: S.logList },
-                      logs.slice(0, 100).map((r, i) => {
+                      logs.slice(0, 20).map((r, i) => {
                         const d = new Date(r.at ?? 0)
+                        const pad = (n) => String(n).padStart(2, '0')
                         const ts =
                           `${d.getMonth() + 1}/${d.getDate()} ` +
-                          `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
-                        const okCount = (r.results ?? []).filter((x) => x.ok).length
-                        const total = (r.results ?? []).length
-                        const summary =
-                          r.event === 'lazy-mount'
-                            ? `懒加载 ${total} 个 · ${okCount} 成功`
-                            : r.note ?? r.event ?? '?'
+                          `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+                        const results = Array.isArray(r.results) ? r.results : []
+                        const span =
+                          typeof r.hostUptimeMsAtApply === 'number' && typeof r.hostUptimeMsAtWakeDone === 'number'
+                            ? r.hostUptimeMsAtWakeDone - r.hostUptimeMsAtApply
+                            : null
+                        const okCount = results.filter((x) => x.ok).length
+                        const failCount = results.length - okCount
+                        const maxMs = results.reduce((m, x) => Math.max(m, x.ms ?? 0), 0)
+
                         return h(
                           'div',
-                          { key: i, style: S.logRow },
-                          h('span', { style: S.logTime }, ts),
-                          h('span', { style: S.logSum }, summary),
+                          { key: i, style: S.logCard },
+                          h(
+                            'div',
+                            { style: S.logCardHead },
+                            h('span', { style: S.logTime }, ts),
+                            h(
+                              'span',
+                              { style: failCount === 0 ? S.badgeOk : S.badgeFail },
+                              failCount === 0
+                                ? `${okCount}/${results.length} 成功`
+                                : `${okCount}/${results.length} 成功，${failCount} 失败`,
+                            ),
+                            span !== null ? h('span', { style: S.logSum }, `唤醒共 ${span}ms`) : null,
+                            maxMs > 0 ? h('span', { style: S.logSum }, `最慢 ${maxMs}ms`) : null,
+                            typeof r.hostPid === 'number' ? h('span', { style: S.logTime }, `pid ${r.hostPid}`) : null,
+                          ),
+                          results.length === 0
+                            ? h('div', { style: S.hint }, r.note ?? '无懒加载包')
+                            : h(
+                                'div',
+                                { style: S.logPkgList },
+                                results.map((x, j) => {
+                                  const ms = x.ms ?? 0
+                                  // 条形按本次最慢包归一化，最低 4% 保证可见
+                                  const pct = maxMs > 0 ? Math.max(4, Math.round((ms / maxMs) * 100)) : 4
+                                  const color = x.ok === false ? '#dc2626' : ms > 1000 ? '#d97706' : '#16a34a'
+                                  return h(
+                                    'div',
+                                    { key: j, style: S.logPkgRow },
+                                    h('span', { style: x.ok === false ? S.badgeFail : S.badgeOk }, x.ok === false ? '✗' : '✓'),
+                                    h('span', { style: S.logPkgName, title: x.package }, x.package),
+                                    h(
+                                      'span',
+                                      { style: S.barTrack },
+                                      h('span', { style: { ...S.barFill, width: `${pct}%`, background: color } }),
+                                    ),
+                                    h('span', { style: S.logPkgMs }, `${ms}ms`),
+                                    x.preActive === false
+                                      ? h('span', { style: S.badgeOk, title: '唤醒前该行没有实例，确实被延迟了' }, '已延迟')
+                                      : x.preActive === true
+                                        ? h('span', { style: S.badgeWarn, title: '唤醒前已有实例，说明是重复唤醒或热重载' }, '已存在')
+                                        : null,
+                                  )
+                                }),
+                              ),
+                          r.reason ? h('div', { style: { ...S.hint, color: '#dc2626' } }, r.reason) : null,
                         )
                       }),
                     ),

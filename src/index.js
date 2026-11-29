@@ -120,6 +120,9 @@ function readConfig(profileDir) {
     logEnabled: true,
     // apply 痕迹单独开关：只在排查「插件到底有没有运行」时需要
     applyTraceEnabled: true,
+    // 用户白名单：已知不能懒加载的包。与内置的 UNMANAGEABLE_NAMES 叠加生效，
+    // 用它可以随时补充结论而不必改代码。
+    noLazyPackages: [],
     // 用户曾经配置为懒加载的包（即使后来在插件市场被关闭也不移除）。
     // 用途：市场重新开启该插件时，若它在这份名单里就自动恢复懒加载；
     // 不在名单里则按普通插件走市场默认行为。
@@ -136,6 +139,7 @@ function readConfig(profileDir) {
       excludedPackages: strArr(raw.excludedPackages),
       order: strArr(raw.order),
       everLazyPackages: strArr(raw.everLazyPackages),
+      noLazyPackages: strArr(raw.noLazyPackages),
     }
   } catch {
     return defaults
@@ -406,10 +410,13 @@ function setBundles(profileDir, bundles) {
  * 列出 profile 已安装的插件（node_modules 下带 dsh.bundle 或 dsh.client 的包）。
  */
 /**
- * 不可参与懒加载的包：
+ * 不可参与懒加载的包（内置白名单，代码无法改的硬约束）：
  *   1. DSH 官方核心包（@deepseek-ai/*）—— 启动必需
  *   2. 本插件自己 —— 否则无法管理
  *   3. 插件管理器（dshmarket）—— 关掉就没法管理插件
+ *
+ * 除了这份内置名单，config.json 里的 `noLazyPackages` 还能追加用户白名单，
+ * 用于「知道某插件不能懒加载」时随时补充，不必改代码。
  */
 const UNMANAGEABLE_PREFIXES = ['@deepseek-ai/']
 const UNMANAGEABLE_NAMES = new Set([
@@ -421,12 +428,33 @@ const UNMANAGEABLE_NAMES = new Set([
   'dsh-mnemon',
 ])
 
-function isManageable(packageName) {
+/**
+ * 已知不能懒加载的插件及原因 —— 出现在面板上供用户查看，也可一键加入白名单。
+ *
+ * 懒加载会把插件的 apply() 推迟约 5 秒，而 DSH 桌面端的前端注入表是
+ * **宿主启动时一次性收集**的。任何靠「apply 时注册注入行」把前端塞进页面的插件，
+ * 一旦被延迟，注入就永远进不了表 —— Host 端明明 state=ACTIVE，界面却什么都没有。
+ */
+const KNOWN_INCOMPATIBLE = [
+  { name: 'dsh-whale-widget', reason: '靠 apply 时注册前端注入行，延后即无法进入宿主注入表，挂件不显示' },
+  { name: 'dsh-mnemon', reason: 'bundle 用 !!js 表达式读主行 disabled 状态，禁用主行会让表达式求值崩溃' },
+  { name: 'dshmarket', reason: '插件管理器本身，关掉就无法管理其他插件' },
+]
+
+/**
+ * 判断某包能否参与懒加载。
+ *
+ * @param packageName 包名
+ * @param userBlocklist 可选的用户白名单（`config.noLazyPackages`），用于在不改代码的前提下
+ *   追加「这个插件不能懒加载」的结论。内置名单优先，这里的只是追加限制。
+ */
+function isManageable(packageName, userBlocklist) {
   if (typeof packageName !== 'string' || packageName === '') return false
   if (UNMANAGEABLE_NAMES.has(packageName)) return false
   for (const prefix of UNMANAGEABLE_PREFIXES) {
     if (packageName.startsWith(prefix)) return false
   }
+  if (Array.isArray(userBlocklist) && userBlocklist.includes(packageName)) return false
   return true
 }
 
@@ -483,13 +511,13 @@ function readPluginMeta(dir, name, pkg) {
   return { title, description, iconUrl }
 }
 
-function listInstalledPlugins(profileDir) {
+function listInstalledPlugins(profileDir, userBlocklist) {
   const bundles = getBundles(profileDir)
   const nm = join(profileDir, 'node_modules')
   const out = []
 
   for (const name of bundles) {
-    if (!isManageable(name)) continue
+    if (!isManageable(name, userBlocklist)) continue
     const dir = join(nm, name)
     const pj = join(dir, 'package.json')
     if (!existsSync(pj)) {
@@ -958,7 +986,7 @@ function mountRoutes(ctx, profileDir, getRuntime) {
           const bundles = getBundles(profileDir)
           // 只列出 bundles 里的插件：市场上的开启状态是唯一入口。
           // 市场已关闭的插件不显示、也不接管（见 apply() 里的 R1 逻辑）。
-          const installed = listInstalledPlugins(profileDir)
+          const installed = listInstalledPlugins(profileDir, cfg.noLazyPackages)
           // 稳定排序：用 config.order 记住首次出现顺序，新插件追加到末尾
           const order = Array.isArray(cfg.order) ? cfg.order : []
           const known = new Set(order)
@@ -983,6 +1011,11 @@ function mountRoutes(ctx, profileDir, getRuntime) {
             config: cfg,
             bundles,
             installed,
+            // 已知不能懒加载的插件及原因，面板据此提示并阻止误开
+            knownIncompatible: KNOWN_INCOMPATIBLE,
+            // 内置不可管理的包（含前缀规则命中的），面板用来解释「为什么这个不能开」
+            builtinBlocklist: [...UNMANAGEABLE_NAMES],
+            builtinBlockPrefixes: UNMANAGEABLE_PREFIXES,
           })
         }
 
@@ -998,10 +1031,13 @@ function mountRoutes(ctx, profileDir, getRuntime) {
           const pkg = typeof payload.package === 'string' ? payload.package : ''
           const wantLazy = payload.lazy === true
           if (pkg === '') return jsonResponse(res, 400, { ok: false, error: 'package required' })
-          if (!isManageable(pkg)) {
+          if (!isManageable(pkg, cfg.noLazyPackages)) {
+            const known = KNOWN_INCOMPATIBLE.find((x) => x.name === pkg)
             return jsonResponse(res, 400, {
               ok: false,
-              error: '该插件不可设为懒加载（官方核心包或管理必需）',
+              error: known
+                ? `该插件不能懒加载：${known.reason}`
+                : '该插件不可设为懒加载（官方核心包、管理必需，或在 noLazyPackages 白名单中）',
             })
           }
 
@@ -1071,6 +1107,42 @@ function mountRoutes(ctx, profileDir, getRuntime) {
             ok: true,
             excluded: wantExcluded,
             message: wantExcluded ? '已排除，不再显示在常用列表' : '已恢复显示',
+            config: cfg,
+          })
+        }
+
+        // POST /api/dsh-lazy-mount/noLazy  { package, blocked: boolean }
+        // 维护用户白名单：把「这个插件不能懒加载」的结论存进 config.noLazyPackages，
+        // 同时会把它从当前的懒加载名单里摘掉。
+        if (path === ROUTE_PREFIX + '/noLazy' && req.method === 'POST') {
+          const body = await readBody(req)
+          let payload
+          try {
+            payload = JSON.parse(body || '{}')
+          } catch {
+            return jsonResponse(res, 400, { ok: false, error: 'invalid json' })
+          }
+          const pkg = typeof payload.package === 'string' ? payload.package : ''
+          const wantBlocked = payload.blocked === true
+          if (pkg === '') return jsonResponse(res, 400, { ok: false, error: 'package required' })
+
+          const cfg = readConfig(profileDir)
+          const set = new Set(cfg.noLazyPackages ?? [])
+          if (wantBlocked) {
+            set.add(pkg)
+            // 拉黑时同时从懒加载名单摘掉，避免下次启动才发现冲突
+            cfg.lazyPackages = cfg.lazyPackages.filter((p) => p !== pkg)
+          } else {
+            set.delete(pkg)
+          }
+          cfg.noLazyPackages = [...set]
+          writeConfig(profileDir, cfg)
+          writeLazyPatch(profileDir, cfg.lazyPackages)
+
+          return jsonResponse(res, 200, {
+            ok: true,
+            blocked: wantBlocked,
+            message: wantBlocked ? '已加入白名单，不再参与懒加载' : '已移出白名单',
             config: cfg,
           })
         }
@@ -1183,9 +1255,9 @@ export function apply(ctx, config) {
   pruneLegacyStateFiles(profileDir)
 
   // 清理名单里已不可管理的包（例如 dsh-mnemon）
-  const filteredLazy = cfg.lazyPackages.filter((p) => isManageable(p))
+  const filteredLazy = cfg.lazyPackages.filter((p) => isManageable(p, cfg.noLazyPackages))
   if (filteredLazy.length !== cfg.lazyPackages.length) {
-    log('dropped unmanageable from lazy list: ' + JSON.stringify(cfg.lazyPackages.filter((p) => !isManageable(p))))
+    log('dropped unmanageable from lazy list: ' + JSON.stringify(cfg.lazyPackages.filter((p) => !isManageable(p, cfg.noLazyPackages))))
     cfg.lazyPackages = filteredLazy
     writeConfig(profileDir, cfg)
   }
@@ -1225,7 +1297,7 @@ export function apply(ctx, config) {
     for (const p of ever) {
       if (!inBundles.has(p)) continue
       if (cfg.lazyPackages.includes(p)) continue
-      if (!isManageable(p)) continue
+      if (!isManageable(p, cfg.noLazyPackages)) continue
       cfg.lazyPackages.push(p)
       restored.push(p)
       lazyChanged = true
