@@ -228,6 +228,24 @@ window.__ModuleLoader__.load({
       badgeFail: { color: '#dc2626', flexShrink: 0 },
       badgeWarn: { color: '#d97706', flexShrink: 0 },
       hint: { fontSize: 11, opacity: 0.65, lineHeight: 1.5 },
+      // —— 白名单手动添加：输入框 + 按钮 ——
+      addRow: {
+        display: 'flex',
+        gap: 6,
+        alignItems: 'center',
+        marginBottom: 8,
+      },
+      input: {
+        flex: '1 1 auto',
+        minWidth: 0,
+        padding: '5px 8px',
+        fontSize: 12,
+        borderRadius: 5,
+        border: '1px solid var(--dsh-border, rgba(128,128,128,0.3))',
+        background: 'var(--dsh-input-bg, transparent)',
+        color: 'inherit',
+        fontFamily: 'inherit',
+      },
     }
 
     function LazyMountSection() {
@@ -245,6 +263,8 @@ window.__ModuleLoader__.load({
       const [showLogs, setShowLogs] = useState(false)
       // 已知不能懒加载的插件及原因，由 /state 提供
       const [knownIncompatible, setKnownIncompatible] = useState([])
+      // 白名单页签里手动输入包名用的草稿
+      const [draftPkg, setDraftPkg] = useState('')
 
       const reload = useCallback(async () => {
         setError('')
@@ -344,6 +364,22 @@ window.__ModuleLoader__.load({
         },
         [reload],
       )
+      // 白名单手动添加：校验包名格式后直接沿用 setNoLazy
+      const addManual = useCallback(async () => {
+        const name = draftPkg.trim()
+        if (name === '') return
+        // 包名规则：可带 @scope/，只允许字母数字与 . _ -
+        if (!/^(@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/i.test(name)) {
+          setError(`包名格式不合法：${name}`)
+          return
+        }
+        if (noLazySet.has(name)) {
+          setError(`${name} 已在白名单中`)
+          return
+        }
+        await setNoLazy(name, true)
+        setDraftPkg('')
+      }, [draftPkg, noLazySet, setNoLazy])
       const bundleSet = useMemo(() => new Set(bundles), [bundles])
 
       // 按 excluded 分组，保持 Host 给的顺序（= config.order 稳定序）
@@ -556,6 +592,38 @@ window.__ModuleLoader__.load({
           h('span', { style: S.count }, `懒加载中 ${lazySet.size} 个`),
         ),
 
+        // 白名单页签：手动输入包名添加（不限于已安装的插件）
+        tab === 'noLazy'
+          ? h(
+              'div',
+              { style: S.addRow },
+              h('input', {
+                type: 'text',
+                value: draftPkg,
+                placeholder: '输入包名手动加入白名单，如 dsh-whale-widget',
+                style: S.input,
+                spellCheck: false,
+                onChange: (e) => setDraftPkg(e.target.value),
+                onKeyDown: (e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    void addManual()
+                  }
+                },
+              }),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  style: S.btn,
+                  disabled: busy !== '' || draftPkg.trim() === '',
+                  onClick: () => void addManual(),
+                },
+                '加入白名单',
+              ),
+            )
+          : null,
+
         h(
           'div',
           { style: S.list },
@@ -567,7 +635,7 @@ window.__ModuleLoader__.load({
                   ? '没有插件'
                   : tab === 'excluded'
                     ? '没有已排除的插件'
-                    : '白名单为空 —— 在插件页签点「禁止懒加载」可加入',
+                    : '白名单为空 —— 可在上方输入包名，或在插件页签点「禁止懒加载」',
               )
             : rows.map(renderRow),
         ),
