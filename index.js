@@ -27,12 +27,15 @@ import { fileURLToPath } from 'node:url'
 export const name = 'dsh-lazy-mount'
 
 /**
- * 可选调试日志：只有显式设置 `DSH_LAZY_MOUNT_DEBUG=1` 时才写盘。
+ * 可选调试日志：只有显式设置 `LAZY_MOUNT_DEBUG=1` 时才写盘。
  * 正常启动的诊断信息已经记录在 `<profile>/.dsh-lazy-mount/logs/<日期>.jsonl`，
+ * 「apply 是否被调用」记录在 `<profile>/.dsh-lazy-mount/apply.log`，
  * 这里只用于排查挂载阶段的细节，默认完全静默。
+ *
+ * 注意：这是本插件自己的开关，与 DSH 官方环境变量无关，故意不带 DSH_ 前缀。
  */
 const DEBUG_LOG = join(process.env.DSH_HOME || join(process.env.USERPROFILE || '.', '.dsh'), '.dsh-lazy-mount', 'debug.log')
-const DEBUG_ON = process.env.DSH_LAZY_MOUNT_DEBUG === '1'
+const DEBUG_ON = process.env.LAZY_MOUNT_DEBUG === '1'
 function log(msg) {
   if (!DEBUG_ON) return
   try {
@@ -568,7 +571,7 @@ function appendStartupLog(profileDir, record) {
 }
 
 /**
- * 永久启用的「apply 已被调用」标记 —— 与 log() 不同，它不受 DSH_LAZY_MOUNT_DEBUG 控制。
+ * 永久启用的「apply 已被调用」标记 —— 与 log() 不同，它不受 LAZY_MOUNT_DEBUG 控制。
  *
  * 为什么需要它：排查懒加载为何不生效，第一步是判断本插件的 apply() 到底有没有跑。
  * 日志默认静默时，"启动后无新增记录"无法区分：

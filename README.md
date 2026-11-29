@@ -108,9 +108,33 @@ DSH 的 `configEditor.entries()` 只认 `parent.tree.ctx.fiber.entry.id === 'inc
 
 3. **bundles 与 patch disabled 分工不同。** bundles 决定「插件市场/设置页认为是否启用」，patch 决定「启动时是否加载」。懒加载包**必须留在 bundles 里**，否则设置页立刻只读。
 
-## 启动日志
+## 日志与排查
 
-写入 `<profile>/.dsh-lazy-mount/logs/<日期>.jsonl`，每条记录含真实加载耗时与状态：
+插件会往 profile 下写两份日志，用途不同。
+
+### 1. `apply.log` —— 永远记录，无需任何开关
+
+路径：`<profile>/.dsh-lazy-mount/apply.log`
+
+每次 `apply()` 被调用就追加一行，**不受任何调试开关控制**。排查「插件到底跑了没」时先看它：
+
+```json
+{"at":1770000000000,"pid":12345,"uptimeMs":1530,"profileDir":"D:\\aitools\\dsh\\home\\profiles\\desktop","loader":{"total":230,"active":55,"pending":175}}
+```
+
+| 现象 | 说明 |
+|---|---|
+| 文件没有新增行 | `apply()` 根本没被调用 —— 检查 `package.json` 的 bundles 是否包含本插件、junction 是否有效、插件是否被禁用 |
+| 有行，但 `profileDir` 为 `null` | `apply()` 跑了，但 profile 目录解析失败，提前退出 |
+| `profileDir` 正常 | 插件正常启动，问题在后续的唤醒环节 |
+
+`loader` 字段是当时的加载行快照：`pending` 越大，说明还有越多插件没加载完。
+
+### 2. `logs/<日期>.jsonl` —— 启动结果
+
+路径：`<profile>/.dsh-lazy-mount/logs/<日期>.jsonl`
+
+每次延迟挂载完成后追加一条，含真实加载耗时与状态：
 
 | 字段 | 含义 |
 |---|---|
@@ -119,8 +143,33 @@ DSH 的 `configEditor.entries()` 只认 `parent.tree.ctx.fiber.entry.id === 'inc
 | `hostPid` | 本次 host 进程号（区分冷启动与热重载） |
 | `loaderAtApply` / `loaderAtWakeDone` | `{total, active, pending}` 加载行快照 |
 | 每包 `preActive` | 唤醒前是否已有实例。`false` = 确实延迟了；`true` = 热重载/重复唤醒 |
+| 每包 `ms` | 该包唤醒耗时。个位数 ms 通常意味着走的是「已加载」快路径 |
 
-想看调试日志：设环境变量 `DSH_LAZY_MOUNT_DEBUG=1`。
+### 3. `debug.log` —— 可选，需要手动开启
+
+路径：`DSH_HOME/.dsh-lazy-mount/debug.log`
+
+记录挂载阶段的细节过程，**默认完全静默**。需要时把环境变量 `LAZY_MOUNT_DEBUG` 设为 `1` 再启动 DSH：
+
+```powershell
+# Windows PowerShell
+$env:LAZY_MOUNT_DEBUG = "1"
+```
+
+```bash
+# macOS / Linux
+export LAZY_MOUNT_DEBUG=1
+```
+
+| 项 | 说明 |
+|---|---|
+| 变量名 | `LAZY_MOUNT_DEBUG`（**不是** `DSH_LAZY_MOUNT_DEBUG`） |
+| 取值 | `1` 开启，其他或不设 = 关闭 |
+| 归属 | 本插件自己的开关，与 DSH 官方环境变量无关 |
+| 生效时机 | 需要在启动 DSH 之前设置 |
+
+> 一般排查不需要开它。先看 `apply.log` 和当日 jsonl，多数问题已经能定位。
+
 
 ## 不能懒加载的插件
 
