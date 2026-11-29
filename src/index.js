@@ -835,18 +835,58 @@ async function mountPackage(ctx, profileDir, packageName, timeoutMs) {
   }
 
   const started = []
+  const diagnostics = []
   try {
     for (const entry of pending) {
+      const diag = { id: entry.options?.id ?? entry.id }
+
+      // refresh() 只是「触发一次重载」，它不保证插件初始化成功。
+      // 之前这里不抛错就算成功，于是插件内部失败时日志仍写 ok=true，
+      // 而 loader 里那一行实际停留在 absent。下面把每一步的真实观测记下来。
       if (typeof entry.refresh === 'function') {
-        await entry.refresh()
+        try {
+          await entry.refresh()
+          diag.refresh = 'ok'
+        } catch (e) {
+          diag.refresh = 'threw: ' + (e?.message ?? String(e))
+          throw e
+        }
+      } else {
+        diag.refresh = 'missing'
       }
+
+      diag.hasFiberAfterRefresh = entry.fiber !== undefined
+
       if (entry.fiber !== undefined && typeof entry.fiber.await === 'function') {
-        await Promise.race([
-          entry.fiber.await(),
-          new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), timeoutMs)),
-        ])
+        try {
+          await Promise.race([
+            entry.fiber.await(),
+            new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), timeoutMs)),
+          ])
+          diag.await = 'ok'
+        } catch (e) {
+          diag.await = 'threw: ' + (e?.message ?? String(e))
+          throw e
+        }
+      } else {
+        diag.await = 'no-fiber'
       }
-      started.push({ id: entry.id, name: entry.options?.name })
+
+      // 最终判定：以 loader 上这一行此刻的真实状态为准，而不是「没抛错」
+      diag.hasFiberFinal = entry.fiber !== undefined
+      diag.disabled = Boolean(entry.disabled)
+      diag.uid = entry.fiber?.uid ?? null
+      // fiber.state 是 Cordis 的 FiberState，ACTIVE 才算真正跑起来
+      diag.fiberState = entry.fiber?.state ?? null
+
+      diagnostics.push(diag)
+
+      if (entry.fiber !== undefined) {
+        started.push({ id: entry.id, name: entry.options?.name })
+      } else {
+        // refresh 没报错但 fiber 仍不存在 —— 这就是「ok 但 absent」的真相
+        diag.verdict = 'fiber-missing-after-refresh'
+      }
     }
   } catch (error) {
     for (const entry of pending) {
@@ -859,9 +899,24 @@ async function mountPackage(ctx, profileDir, packageName, timeoutMs) {
       preActive,
       rows: found.length,
       pending: pending.length,
+      diagnostics,
     }
   }
-  return { ok: true, created: started, preActive, rows: found.length, pending: pending.length }
+
+  // 只要有一个 refresh 后拿不到 fiber，就不算成功
+  const failed = diagnostics.filter((d) => d.hasFiberFinal !== true)
+  if (failed.length > 0) {
+    return {
+      ok: false,
+      reason: 'fiber missing after refresh: ' + failed.map((d) => d.id).join(', '),
+      preActive,
+      rows: found.length,
+      pending: pending.length,
+      diagnostics,
+    }
+  }
+
+  return { ok: true, created: started, preActive, rows: found.length, pending: pending.length, diagnostics }
 }
 
 // ============================================================
@@ -1247,6 +1302,9 @@ export function apply(ctx, config) {
             pending: r.pending ?? null,
             hostUptimeMsBefore: uptimeBefore,
             hostUptimeMsAfter: hostUptimeMs(),
+            // 每行 refresh 前后的真实观测：refresh 是否抛错、fiber 是否真的起来了、
+            // fiberState 是多少。排查「ok=true 但插件没生效」时看这里。
+            diagnostics: r.diagnostics ?? null,
           })
           log(`${pkg}: ${r.ok ? 'OK' : 'FAIL'} ${ms}ms ${r.reason ?? ''}`)
           if (r.ok) mounted.push(...(r.created ?? []))
