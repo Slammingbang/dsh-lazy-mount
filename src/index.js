@@ -120,6 +120,10 @@ function readConfig(profileDir) {
     logEnabled: true,
     // apply 痕迹单独开关：只在排查「插件到底有没有运行」时需要
     applyTraceEnabled: true,
+    // 用户曾经配置为懒加载的包（即使后来在插件市场被关闭也不移除）。
+    // 用途：市场重新开启该插件时，若它在这份名单里就自动恢复懒加载；
+    // 不在名单里则按普通插件走市场默认行为。
+    everLazyPackages: [],
   }
   if (!existsSync(p)) return defaults
   try {
@@ -131,6 +135,7 @@ function readConfig(profileDir) {
       lazyPackages: strArr(raw.lazyPackages),
       excludedPackages: strArr(raw.excludedPackages),
       order: strArr(raw.order),
+      everLazyPackages: strArr(raw.everLazyPackages),
     }
   } catch {
     return defaults
@@ -896,34 +901,9 @@ function mountRoutes(ctx, profileDir, getRuntime) {
         if (path === ROUTE_PREFIX + '/state' && req.method === 'GET') {
           const cfg = readConfig(profileDir)
           const bundles = getBundles(profileDir)
+          // 只列出 bundles 里的插件：市场上的开启状态是唯一入口。
+          // 市场已关闭的插件不显示、也不接管（见 apply() 里的 R1 逻辑）。
           const installed = listInstalledPlugins(profileDir)
-          // 懒加载名单里但不在 bundles 的插件也要列出（否则关不掉）
-          const listed = new Set(installed.map((x) => x.name))
-          const nm = join(profileDir, 'node_modules')
-          for (const pkgName of cfg.lazyPackages ?? []) {
-            if (!isManageable(pkgName)) continue
-            if (listed.has(pkgName)) continue
-            const dir = join(nm, pkgName)
-            const pj = join(dir, 'package.json')
-            if (!existsSync(pj)) continue
-            let pkg
-            try {
-              pkg = JSON.parse(readFileSync(pj, 'utf8'))
-            } catch {
-              continue
-            }
-            const meta = readPluginMeta(dir, pkgName, pkg)
-            installed.push({
-              name: pkgName,
-              version: pkg.version ?? '?',
-              displayName: meta.title,
-              description: meta.description,
-              iconUrl: meta.iconUrl,
-              hasBundle: pkg?.dsh?.bundle !== undefined,
-              hasClient: pkg?.dsh?.client !== undefined,
-              lazyOnly: true,
-            })
-          }
           // 稳定排序：用 config.order 记住首次出现顺序，新插件追加到末尾
           const order = Array.isArray(cfg.order) ? cfg.order : []
           const known = new Set(order)
@@ -979,6 +959,9 @@ function mountRoutes(ctx, profileDir, getRuntime) {
           // 而是在 cordis.patch.yml 里给对应行写 disabled: true
           if (wantLazy) {
             if (!inLazy) cfg.lazyPackages.push(pkg)
+            // 记入历史名单：将来在市场关闭再开启时，靠它自动恢复懒加载
+            if (!Array.isArray(cfg.everLazyPackages)) cfg.everLazyPackages = []
+            if (!cfg.everLazyPackages.includes(pkg)) cfg.everLazyPackages.push(pkg)
             // 确保在 bundles 里（否则市场判定未启用）
             if (!inBundles) {
               bundles = [...bundles, pkg]
@@ -1152,20 +1135,53 @@ export function apply(ctx, config) {
     writeConfig(profileDir, cfg)
   }
 
-  // 同步 cordis.patch.yml 的 disabled 块（迁移旧配置：把从 bundles 移除的插件加回来）
+  // 同步 cordis.patch.yml 的 disabled 块。
+  //
+  // 这里不再把懒加载包强行加回 bundles。规则（对应需求 R1）：
+  //   - 插件在市场被关闭（不在 bundles）→ 从 lazyPackages 移除，本插件不再接管，
+  //     但记进 everLazyPackages，将来市场重新开启时才能自动恢复懒加载
+  //   - 插件在市场开启且曾在懒加载名单里 → 保留懒加载，写 disabled 表达式
+  //   - 插件在市场开启但从未配置过懒加载 → 不介入，正常加载
   try {
     const bundles = getBundles(profileDir)
-    let changed = false
+    const inBundles = new Set(bundles)
+
+    // 记下用户确实配置过的包（用于市场重新开启时恢复）
+    const ever = new Set(cfg.everLazyPackages ?? [])
+    let everChanged = false
     for (const p of cfg.lazyPackages) {
-      if (!bundles.includes(p) && isManageable(p)) {
-        bundles.push(p)
-        changed = true
+      if (!ever.has(p)) {
+        ever.add(p)
+        everChanged = true
       }
     }
-    if (changed) {
-      setBundles(profileDir, bundles)
-      log('migrated lazy packages back into bundles')
+
+    // 市场已关闭的包：移出懒加载名单，不再写 disabled 行
+    const marketClosed = cfg.lazyPackages.filter((p) => !inBundles.has(p))
+    let lazyChanged = false
+    if (marketClosed.length > 0) {
+      log('market-closed, release from lazy list: ' + JSON.stringify(marketClosed))
+      cfg.lazyPackages = cfg.lazyPackages.filter((p) => inBundles.has(p))
+      lazyChanged = true
     }
+
+    // 市场重新开启、且历史上配置过懒加载的包：自动恢复
+    const restored = []
+    for (const p of ever) {
+      if (!inBundles.has(p)) continue
+      if (cfg.lazyPackages.includes(p)) continue
+      if (!isManageable(p)) continue
+      cfg.lazyPackages.push(p)
+      restored.push(p)
+      lazyChanged = true
+    }
+    if (restored.length > 0) {
+      log('market-reopened, restore to lazy list: ' + JSON.stringify(restored))
+    }
+
+    if (everChanged) cfg.everLazyPackages = [...ever]
+    if (everChanged || lazyChanged) writeConfig(profileDir, cfg)
+
     writeLazyPatch(profileDir, cfg.lazyPackages)
     log('patch synced for ' + cfg.lazyPackages.length + ' package(s)')
   } catch (e) {

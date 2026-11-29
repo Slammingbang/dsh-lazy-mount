@@ -1,9 +1,9 @@
 // 验证 LAZY_MOUNT_DEBUG 开关：新名生效、旧名不兼容
 // 由外部脚本以不同环境变量各跑一次，通过 argv[2] 告知期望
 import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
-import { pathToFileURL } from 'node:url'
+import { pathToFileURL, fileURLToPath } from 'node:url'
 
 const expectDebug = process.argv[2] === 'on'
 const label = process.argv[3] || ''
@@ -25,7 +25,8 @@ writeFileSync(join(profile, '.dsh-lazy-mount', 'config.json'), JSON.stringify({
 process.env.DSH_HOME = profile
 process.env.DSH_PROFILE_DIR = profile
 
-const pluginFile = 'D:\\项目\\dsh工具\\懒加载插件\\src\\lazy-mount\\index.js'
+const here = dirname(fileURLToPath(import.meta.url))
+const pluginFile = join(here, '..', 'src', 'index.js')
 const mod = await import(pathToFileURL(pluginFile).href)
 
 const ctx = {

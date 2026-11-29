@@ -1,7 +1,10 @@
 // 校验改名后 isManageable 判定是否符合预期
 import { readFileSync } from 'node:fs'
+import { join, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-const src = 'D:/项目/dsh工具/懒加载插件/src/lazy-mount/index.js'
+const here = dirname(fileURLToPath(import.meta.url))
+const src = join(here, '..', 'src', 'index.js')
 const t = readFileSync(src, 'utf8')
 
 const pm = t.match(/const UNMANAGEABLE_PREFIXES = (\[[^\]]*\])/)

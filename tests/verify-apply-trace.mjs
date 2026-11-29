@@ -1,8 +1,8 @@
 // 验证 appendApplyTrace 能真实写出文件，且内容字段正确
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
-import { pathToFileURL } from 'node:url'
+import { pathToFileURL, fileURLToPath } from 'node:url'
 
 const profile = mkdtempSync(join(tmpdir(), 'lm-trace-'))
 mkdirSync(join(profile, 'node_modules'), { recursive: true })
@@ -19,7 +19,8 @@ writeFileSync(join(profile, '.dsh-lazy-mount', 'config.json'), JSON.stringify({
 
 process.env.DSH_PROFILE_DIR = profile
 
-const pluginFile = 'D:\\项目\\dsh工具\\懒加载插件\\src\\lazy-mount\\index.js'
+const here = dirname(fileURLToPath(import.meta.url))
+const pluginFile = join(here, '..', 'src', 'index.js')
 const mod = await import(pathToFileURL(pluginFile).href)
 
 const ctx = {
@@ -38,7 +39,8 @@ await new Promise((r) => setTimeout(r, 400))
 
 console.log('apply 抛错:', threw ? threw.message : '无')
 
-const trace = join(profile, '.dsh-lazy-mount', 'apply.log')
+const today = new Date().toISOString().slice(0, 10)
+const trace = join(profile, '.dsh-lazy-mount', 'logs', `apply-${today}.log`)
 if (!existsSync(trace)) {
   console.log('RESULT: FAIL — apply.log 未生成')
   process.exitCode = 1
