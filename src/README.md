@@ -4,6 +4,8 @@ DSH 插件懒加载管理器 —— 把重型插件的加载推迟到窗口可�
 
 > Defer heavy plugin activation until after the window is usable, with a settings page to pick which plugins.
 
+> 源码与完整文档：<https://github.com/Slammingbang/dsh-lazy-mount>
+
 ---
 
 ## 它解决什么

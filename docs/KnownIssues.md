@@ -70,7 +70,7 @@ bundles 决定「设置页是否可编辑」，patch 决定「是否加载」。
 
 **现象**：重启后懒加载毫无反应，当日 jsonl 无新增记录，`apply.log` 也不生成。
 
-**根因**：包名从 `@local/dsh-lazy-mount` 改为 `dsh-lazy-mount` 时改了 4 处，漏了第 5 处 —— **插件包自己的 bundle patch** `src/lazy-mount/cordis.patch.yml`：
+**根因**：包名从 `@local/dsh-lazy-mount` 改为 `dsh-lazy-mount` 时改了 4 处，漏了第 5 处 —— **插件包自己的 bundle patch** `src/cordis.patch.yml`（当时路径为 `src/lazy-mount/`）：
 
 ```yaml
 - insert:
@@ -162,12 +162,32 @@ DSH 桌面壳的显示顺序是：host 全部插件 apply 完 → host 发 `read
 
 | 项 | 值 |
 |---|---|
-| 插件源码 | `D:\项目\dsh工具\懒加载插件\src\lazy-mount` |
+| 插件源码 | `D:\项目\dsh工具\dsh-lazy-mount\src` |
 | profile | `D:\aitools\dsh\home\profiles\desktop` |
-| 挂载方式 | junction `node_modules\dsh-lazy-mount` → 源码目录 |
+| 挂载方式 | junction `node_modules\dsh-lazy-mount` → 源码 `src` 目录 |
 | 状态文件 | `.dsh-lazy-mount/config.json` |
 | 启动结果日志 | `.dsh-lazy-mount/logs/<日期>.jsonl` |
-| apply 痕迹 | `.dsh-lazy-mount/apply.log`（每次启动一行，无需开关） |
+| apply 痕迹 | `.dsh-lazy-mount/logs/apply-<日期>.log` |
 | 调试日志 | 设 `LAZY_MOUNT_DEBUG=1`，输出到 `DSH_HOME\.dsh-lazy-mount\debug.log` |
 
 > 注意：调试开关是 `LAZY_MOUNT_DEBUG`，不是 `DSH_LAZY_MOUNT_DEBUG`（已改名且不兼容旧名）。
+
+### 日志配置项
+
+`.dsh-lazy-mount/config.json` 里可配：
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `logEnabled` | `true` | 总开关。关掉后**不写任何日志**（启动日志与 apply 痕迹都不写），也不再执行清理 |
+| `applyTraceEnabled` | `true` | 单独控制 `apply-<日期>.log`（排查「插件到底有没有运行」时才需要） |
+| `logRetainDays` | `7` | 保留天数。`<日期>.jsonl` 与 `apply-<日期>.log` 都按此清理 |
+
+日志均为**按天分文件**，放在 `.dsh-lazy-mount/logs/` 下：
+
+```
+logs\
+├── 2026-11-29.jsonl          启动结果（每次唤醒写一条）
+└── apply-2026-11-29.log      每次 apply 一行（证明插件被调用过）
+```
+
+启动时还会自动清理早期版本遗留的 `lazy-<包名>.yml`（2026-11-28 试过的「每插件一份 patch」方案的产物，已无代码读取）。

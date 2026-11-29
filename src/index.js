@@ -116,6 +116,10 @@ function readConfig(profileDir) {
     delayMs: 5000,
     timeoutMs: 30000,
     logRetainDays: LOG_RETAIN_DAYS,
+    // 日志总开关：关掉后不写任何日志文件（启动日志 jsonl 与 apply 痕迹都不写）
+    logEnabled: true,
+    // apply 痕迹单独开关：只在排查「插件到底有没有运行」时需要
+    applyTraceEnabled: true,
   }
   if (!existsSync(p)) return defaults
   try {
@@ -559,7 +563,9 @@ function loaderStats(ctx) {
   }
 }
 
-function appendStartupLog(profileDir, record) {
+function appendStartupLog(profileDir, record, cfg) {
+  // 日志总开关：关掉后不写任何启动日志
+  if (cfg !== undefined && cfg !== null && cfg.logEnabled === false) return
   try {
     const dir = logDir(profileDir)
     mkdirSync(dir, { recursive: true, mode: 0o700 })
@@ -580,7 +586,13 @@ function appendStartupLog(profileDir, record) {
  * 这里每次 apply 追加一行到 `apply.log`，带 pid 和 uptime，可直接对应到某个 host 进程。
  * 每行约 150 字节、每次启动写一次，开销可忽略。
  */
-function appendApplyTrace(profileDir, ctx) {
+function appendApplyTrace(profileDir, ctx, cfg) {
+  // 开关：任一层关掉就不写
+  if (cfg !== undefined && cfg !== null) {
+    if (cfg.logEnabled === false) return null
+    if (cfg.applyTraceEnabled === false) return null
+  }
+
   const line =
     JSON.stringify({
       at: Date.now(),
@@ -590,13 +602,16 @@ function appendApplyTrace(profileDir, ctx) {
       loader: loaderStats(ctx),
     }) + '\n'
 
+  // 按天分文件：apply-<YYYY-MM-DD>.log，放进 logs/ 与启动日志同目录，便于统一清理
+  const fileName = `apply-${todayKey()}.log`
+
   const candidates = []
   if (typeof profileDir === 'string' && profileDir.length > 0) {
-    candidates.push(join(stateDir(profileDir), 'apply.log'))
+    candidates.push(join(logDir(profileDir), fileName))
   }
   const home = process.env.DSH_HOME
   if (typeof home === 'string' && home.length > 0) {
-    candidates.push(join(home, STATE_DIR, 'apply.log'))
+    candidates.push(join(home, STATE_DIR, LOG_DIR, fileName))
   }
 
   for (const file of candidates) {
@@ -621,6 +636,39 @@ function pruneOldLogs(profileDir, retainDays) {
       if (Number.isFinite(t) && t < cutoff) {
         try { unlinkSync(join(dir, f)) } catch {}
       }
+    }
+  } catch {}
+
+  // apply 痕迹也在 logs/ 下，按天分文件，用同一套保留期清理
+  try {
+    const dir = logDir(profileDir)
+    if (!existsSync(dir)) return
+    const cutoff = Date.now() - retainDays * 24 * 60 * 60 * 1000
+    for (const f of readdirSync(dir)) {
+      const m = /^apply-(\d{4}-\d{2}-\d{2})\.log$/.exec(f)
+      if (m === null) continue
+      const t = Date.parse(m[1] + 'T00:00:00')
+      if (Number.isFinite(t) && t < cutoff) {
+        try { unlinkSync(join(dir, f)) } catch {}
+      }
+    }
+  } catch {}
+}
+
+/**
+ * 清理早期版本遗留在状态目录根下的废弃文件。
+ *
+ * `lazy-<包名>.yml` 是 2026-11-28 前后试过的「每个插件一份 patch」方案的产物，
+ * 后来改成统一写进 cordis.patch.yml 的管理块，这些文件已无任何代码读取，
+ * 每装一个懒加载插件就多一个。这里在启动时顺手删掉。
+ */
+function pruneLegacyStateFiles(profileDir) {
+  try {
+    const dir = stateDir(profileDir)
+    if (!existsSync(dir)) return
+    for (const f of readdirSync(dir)) {
+      if (!/^lazy-.+\.yml$/.test(f)) continue
+      try { unlinkSync(join(dir, f)) } catch {}
     }
   } catch {}
 }
@@ -1040,17 +1088,19 @@ export function apply(ctx, config) {
   const profileDir = resolveProfileDir(ctx)
   log('profileDir=' + String(profileDir))
 
-  // 无论 profileDir 是否解析成功都留痕：这是「apply 到底有没有被调用」的唯一可靠信号。
-  // 解析失败时也会落到 DSH_HOME 下的备用位置，保证这一行一定写得出。
-  const traceFile = appendApplyTrace(profileDir, ctx)
-
   if (profileDir === undefined) {
     log('FATAL: cannot resolve profile dir')
+    // 解析失败时也留痕：这是「apply 到底有没有被调用」的唯一可靠信号。
+    // 此时没有配置可读，按默认（开启）处理，落到 DSH_HOME 下的备用位置。
+    appendApplyTrace(profileDir, ctx, undefined)
     return
   }
 
   const cfg = readConfig(profileDir)
   log('config=' + JSON.stringify(cfg))
+
+  // 无论后续是否继续，只要 apply 被调用就留一行痕迹（受 logEnabled / applyTraceEnabled 控制）
+  appendApplyTrace(profileDir, ctx, cfg)
 
   // 配置来自 profile patch 时以 patch 为准（首次运行写盘）
   if (config !== undefined && typeof config === 'object') {
@@ -1067,6 +1117,14 @@ export function apply(ctx, config) {
       cfg.logRetainDays = config.logRetainDays
       changed = true
     }
+    if (typeof config.logEnabled === 'boolean' && config.logEnabled !== cfg.logEnabled) {
+      cfg.logEnabled = config.logEnabled
+      changed = true
+    }
+    if (typeof config.applyTraceEnabled === 'boolean' && config.applyTraceEnabled !== cfg.applyTraceEnabled) {
+      cfg.applyTraceEnabled = config.applyTraceEnabled
+      changed = true
+    }
     if (Array.isArray(config.packages) && config.packages.length > 0) {
       for (const p of config.packages) {
         if (typeof p === 'string' && !cfg.lazyPackages.includes(p)) {
@@ -1078,8 +1136,13 @@ export function apply(ctx, config) {
     if (changed) writeConfig(profileDir, cfg)
   }
 
-  // 清理过期日志
-  pruneOldLogs(profileDir, cfg.logRetainDays ?? LOG_RETAIN_DAYS)
+  // 清理过期日志（受 logEnabled 控制：关掉日志就不再产生，也无需清理）
+  const retainDays = cfg.logRetainDays ?? LOG_RETAIN_DAYS
+  if (cfg.logEnabled !== false) {
+    pruneOldLogs(profileDir, retainDays)
+  }
+  // 顺手清掉早期版本遗留的 lazy-<包名>.yml（已无代码读取，与日志开关无关）
+  pruneLegacyStateFiles(profileDir)
 
   // 清理名单里已不可管理的包（例如 dsh-mnemon）
   const filteredLazy = cfg.lazyPackages.filter((p) => isManageable(p))
@@ -1128,7 +1191,7 @@ export function apply(ctx, config) {
       hostUptimeMsAtApply: hostUptimeAtApply,
       hostPid: process.pid,
       loaderAtApply,
-    })
+    }, cfg)
     return
   }
 
@@ -1186,7 +1249,7 @@ export function apply(ctx, config) {
           // 窗口还在等这些行加载，延迟就没起到「等窗口先出来」的作用。
           loaderAtApply,
           loaderAtWakeDone: loaderStats(ctx),
-        })
+        }, cfg)
       })()
     }, delayMs)
 
