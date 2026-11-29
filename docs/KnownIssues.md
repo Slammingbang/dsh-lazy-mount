@@ -88,6 +88,74 @@ loader 按 `name` 找不到包 → 插入行无法实例化 → 插件从未激�
 
 **已被证伪**：12:50 那次完全成功，当时插件位于索引 16（很靠后），7 个包仍全部 `preActive=false`。Cordis loader 并行加载，顺序不是决定因素。
 
+### 历史已修复问题（2026-11-28 及之前）
+
+这些坑已经修好，但结论对后续改代码仍然重要。
+
+| # | 现象 | 结论 |
+|---|---|---|
+| 1 | `apply()` 里拿不到 profile 目录，懒加载永不执行 | `resolveProfileDir()` 改为 4 层 fallback：`DSH_PROFILE_DIR` → loader entry 的 `config.path` → `process.cwd()` 的 package.json → `DSH_HOME/profiles/desktop` |
+| 2 | 用 `loader.create()` 热挂载后，侧边栏图标消失 | `name` 必须传**真实包名**（不能是 `cordis:include`），否则 `clientModules` 服务扫不到 `dsh.client`，前端 bundle 无法提供 |
+| 3 | `/plugins/<pkg>/assets/icon.svg` 全部 404 | 多数插件 `exports` 只声明 `./icon`，不导出 `./assets/*`。改为 Host 端把图标读成 `data:<mime>;base64,...` 内联返回（限 ≤256KB） |
+| 4 | 禁用 mnemon 导致 `TypeError: Cannot read properties of undefined (reading 'map')` | mnemon 的 `cordis.patch.yml` 用 `!!js` 表达式读自身 disabled 状态，禁用主行会让表达式炸。已把 `dsh-mnemon` 加入 `UNMANAGEABLE_NAMES`；同时修掉「一次禁用 bundle 全部子行」的过度禁用 |
+| 5 | 禁用 `dsh-ops` 后报 `Unknown agent preset: ops-ptc` | 该插件提供 `ops-ptc` preset。**注**：用户已于 2026-11-29 自行卸载 `dsh-ops`，此条仅作背景 |
+| 6 | 沙箱里 `tasklist` 返回空 | 改用 `pwsh -NoProfile -Command "Get-Process \| Where-Object {...}"` |
+
+---
+
+## 关键设计约束（改代码前必读）
+
+1. **懒加载行必须在 `include` 子树里**。只有 `parent.tree.ctx.fiber.entry.id === 'include'` 的行，才会被 `configEditor.entries()` 认作 profile 可配置行。用 `loader.create()` 新建的行落在 loader 根树，不算数 → 设置页变只读。
+
+2. **管理块必须放在 `cordis.patch.yml` 文件头部**。`configEditor.edit()` 用 `findLastIndex` 找同 id 同 name 的行写 `config`；块若在末尾，用户配置会被写进块内，下次重写块时丢失。
+
+3. **`disabled` 表达式必须走 `globalThis` 且带 `typeof` 保护**。裸标识符会抛 `ReferenceError`，Cordis 把表达式抛错当作 `disabled` —— 结果对但污染日志。
+
+4. **bundles 与 patch disabled 分工不同**：bundles 决定「插件市场/设置页认为是否启用」，patch 决定「启动时是否加载」。懒加载包**必须留在 bundles 里**，否则设置页立刻只读。
+
+---
+
+## 启动耗时结论（2026-11-29 实测）
+
+### 懒加载确实生效
+
+多次冷启动验证，7 个懒加载包 `preActive` **全部为 `false`**，`loaderAtApply` 显示 174～175 个行尚未激活 —— 这是「启动那一刻它们真的没被加载」的硬证据。
+
+### 但省不掉窗口时间
+
+DSH 桌面壳的显示顺序是：host 全部插件 apply 完 → host 发 `ready` → Electron 才 `window.show()`。**所以懒加载只是把插件工作后移，不可能让窗口更早出现。**
+
+一次 49.45s 冷启动的拆解：
+
+| 段 | 耗时 | 内容 |
+|---|---|---|
+| 段1 | 4.39s | exe → host 起来 |
+| 段2 | 6.01s | host 加载其余约 174 个行 |
+| 段3 | 5.80s | 7 个懒加载包唤醒 |
+| 段4 | **33.26s** | 空白时段（见下） |
+
+### 33 秒空白时段的原因
+
+- 渲染进程直到窗口前 1 秒才创建 → 与插件加载无关
+- 33 秒内全盘无写操作 → 不是磁盘 IO
+- 各插件前端 `client.js` 合计 **10.8 MB**，其中 6 个（约 6.6 MB）**未压缩**：dsh-better-sidebar 1.86MB、dshmarket 1.35MB、dsh-workspace-explorer 1.07MB、dsh-connect-workbuddy 972KB、dsh-pet 765KB、dsh-connect-trae 586KB
+
+**结论：冷启动慢的主因是渲染进程冷解析 10.8 MB 前端代码，与懒加载无关。** 热启动（有 V8 code cache）6.5～10 秒，冷启动 49～54 秒，差异全部来自缓存。
+
+### 可做的优化（按性价比）
+
+1. 卸载用不到的重型插件（dsh-pet / dsh-workspace-explorer / dsh-connect-trae）
+2. 给 `D:\aitools\dsh`、`D:\tool\dpseek` 加 Windows Defender 排除项
+3. 向 dsh-better-sidebar / dshmarket 作者反馈未压缩问题
+
+---
+
+## 破坏性操作提示
+
+- 手动编辑 `cordis.patch.yml` 时**不要动管理块**（`# >>> dsh-lazy-mount managed block` 之间），会被插件重写
+- **不要**把懒加载包从 `package.json` 的 `bundles` 移除 —— 会立刻让它的设置页变只读
+- **不要**把 `dsh-mnemon` 设为懒加载 —— 会 TypeError
+
 ---
 
 ## 环境备忘
