@@ -567,6 +567,45 @@ function appendStartupLog(profileDir, record) {
   }
 }
 
+/**
+ * 永久启用的「apply 已被调用」标记 —— 与 log() 不同，它不受 DSH_LAZY_MOUNT_DEBUG 控制。
+ *
+ * 为什么需要它：排查懒加载为何不生效，第一步是判断本插件的 apply() 到底有没有跑。
+ * 日志默认静默时，"启动后无新增记录"无法区分：
+ *   a) apply() 根本没被调用（bundles 顺序不对、junction 失效、插件被禁用）
+ *   b) apply() 跑了但提前 return（profileDir 解析失败等）
+ * 这里每次 apply 追加一行到 `apply.log`，带 pid 和 uptime，可直接对应到某个 host 进程。
+ * 每行约 150 字节、每次启动写一次，开销可忽略。
+ */
+function appendApplyTrace(profileDir, ctx) {
+  const line =
+    JSON.stringify({
+      at: Date.now(),
+      pid: process.pid,
+      uptimeMs: hostUptimeMs(),
+      profileDir: typeof profileDir === 'string' ? profileDir : null,
+      loader: loaderStats(ctx),
+    }) + '\n'
+
+  const candidates = []
+  if (typeof profileDir === 'string' && profileDir.length > 0) {
+    candidates.push(join(stateDir(profileDir), 'apply.log'))
+  }
+  const home = process.env.DSH_HOME
+  if (typeof home === 'string' && home.length > 0) {
+    candidates.push(join(home, STATE_DIR, 'apply.log'))
+  }
+
+  for (const file of candidates) {
+    try {
+      mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
+      writeFileSync(file, line, { flag: 'a', encoding: 'utf8' })
+      return file
+    } catch {}
+  }
+  return null
+}
+
 function pruneOldLogs(profileDir, retainDays) {
   try {
     const dir = logDir(profileDir)
@@ -997,6 +1036,11 @@ export function apply(ctx, config) {
 
   const profileDir = resolveProfileDir(ctx)
   log('profileDir=' + String(profileDir))
+
+  // 无论 profileDir 是否解析成功都留痕：这是「apply 到底有没有被调用」的唯一可靠信号。
+  // 解析失败时也会落到 DSH_HOME 下的备用位置，保证这一行一定写得出。
+  const traceFile = appendApplyTrace(profileDir, ctx)
+
   if (profileDir === undefined) {
     log('FATAL: cannot resolve profile dir')
     return
