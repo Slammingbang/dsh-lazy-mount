@@ -1,6 +1,6 @@
 - insert:
     - id: lazy-mount
-      name: '@local/dsh-lazy-mount'
+      name: 'dsh-lazy-mount'
       config:
         enabled: true
         delayMs: 5000
