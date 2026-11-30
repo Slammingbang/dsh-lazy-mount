@@ -29,7 +29,7 @@ const localDay = (ms = Date.now()) => {
 }
 
 const baseCfg = {
-  version: 2, lazyPackages: [], excludedPackages: [], order: [],
+  version: 2, lazyPackages: [], order: [],
   delayMs: 20, timeoutMs: 200, logRetainDays: 7,
 }
 

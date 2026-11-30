@@ -13,7 +13,7 @@ writeFileSync(join(profile, 'package.json'), JSON.stringify({
 writeFileSync(join(profile, 'cordis.patch.yml'), '')
 mkdirSync(join(profile, '.dsh-lazy-mount'), { recursive: true })
 writeFileSync(join(profile, '.dsh-lazy-mount', 'config.json'), JSON.stringify({
-  version: 1, lazyPackages: [], excludedPackages: [], order: [],
+  version: 1, lazyPackages: [], order: [],
   delayMs: 5000, timeoutMs: 30000, logRetainDays: 7,
 }))
 

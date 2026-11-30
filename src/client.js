@@ -2,8 +2,8 @@
  * dsh-lazy-mount — Client 端
  *
  * Settings 里的「懒加载」页：
- *   Tab 1「插件」  — 未排除的插件，可开关懒加载，每行有排除按钮
- *   Tab 2「已排除」 — 被排除的插件，可恢复
+ *   Tab 1「插件」   — 可开关懒加载
+ *   Tab 2「白名单」 — 不能懒加载的插件，可解除，也可手动输入包名加入
  *
  * 开关后列表位置不变（Host 端用 config.order 保序）。
  */
@@ -253,7 +253,7 @@ window.__ModuleLoader__.load({
 
       const [loading, setLoading] = useState(true)
       const [error, setError] = useState('')
-      const [config, setConfig] = useState({ lazyPackages: [], excludedPackages: [] })
+      const [config, setConfig] = useState({ lazyPackages: [] })
       const [bundles, setBundles] = useState([])
       const [installed, setInstalled] = useState([])
       const [busy, setBusy] = useState('')
@@ -270,7 +270,7 @@ window.__ModuleLoader__.load({
         setError('')
         try {
           const data = await apiGet('/state')
-          setConfig(data.config ?? { lazyPackages: [], excludedPackages: [] })
+          setConfig(data.config ?? { lazyPackages: [] })
           setBundles(Array.isArray(data.bundles) ? data.bundles : [])
           setInstalled(Array.isArray(data.installed) ? data.installed : [])
           setKnownIncompatible(Array.isArray(data.knownIncompatible) ? data.knownIncompatible : [])
@@ -307,23 +307,6 @@ window.__ModuleLoader__.load({
           setError('')
           try {
             const r = await apiPost('/toggle', { package: pkgName, lazy: wantLazy })
-            setToast(r.message ?? '已保存')
-            await reload()
-          } catch (e) {
-            setError(String(e?.message ?? e))
-          } finally {
-            setBusy('')
-          }
-        },
-        [reload],
-      )
-
-      const exclude = useCallback(
-        async (pkgName, wantExcluded) => {
-          setBusy(pkgName)
-          setError('')
-          try {
-            const r = await apiPost('/exclude', { package: pkgName, excluded: wantExcluded })
             setToast(r.message ?? '已保存')
             await reload()
           } catch (e) {
@@ -382,9 +365,6 @@ window.__ModuleLoader__.load({
       }, [draftPkg, noLazySet, setNoLazy])
       const bundleSet = useMemo(() => new Set(bundles), [bundles])
 
-      // 按 excluded 分组，保持 Host 给的顺序（= config.order 稳定序）
-      const mainRows = useMemo(() => installed.filter((p) => !p.excluded), [installed])
-      const excludedRows = useMemo(() => installed.filter((p) => p.excluded), [installed])
       // 白名单页签：既包含已装插件里被拉黑的，也包含只存在于配置里的包名
       // （后者可能已卸载或不在 bundles，仍要能看到并解除）
       const noLazyRows = useMemo(() => {
@@ -399,7 +379,7 @@ window.__ModuleLoader__.load({
       if (loading) return h('div', { style: S.wrap }, '加载中…')
 
       const delaySec = Math.round((config.delayMs ?? 5000) / 1000)
-      const rows = tab === 'main' ? mainRows : tab === 'excluded' ? excludedRows : noLazyRows
+      const rows = tab === 'main' ? installed : noLazyRows
 
       const renderRow = (p) => {
         const isLazy = lazySet.has(p.name)
@@ -421,7 +401,6 @@ window.__ModuleLoader__.load({
           else if (inBundles) meta = '正常启动 · 未加载'
           else meta = '未启用'
         }
-        const isExcludedTab = tab === 'excluded'
         const isNoLazyTab = tab === 'noLazy'
 
         const initial = String(p.displayName || p.name).replace(/^@/, '').charAt(0).toUpperCase()
@@ -473,20 +452,6 @@ window.__ModuleLoader__.load({
                 )
               : null,
           ),
-          // 排除 / 恢复按钮（白名单页签不显示，那里只有「解除」）
-          isNoLazyTab
-            ? null
-            : h(
-                'button',
-                {
-                  type: 'button',
-                  disabled: isBusy,
-                  style: S.iconBtn,
-                  title: isExcludedTab ? '恢复到常用列表' : '从常用列表排除',
-                  onClick: () => void exclude(p.name, !isExcludedTab),
-                },
-                isExcludedTab ? '恢复' : '排除',
-              ),
           // 白名单按钮：把「此插件不能懒加载」的结论写进 config.noLazyPackages
           noLazySet.has(p.name)
             ? h(
@@ -545,7 +510,7 @@ window.__ModuleLoader__.load({
           'p',
           { style: S.hint },
           `打开开关的插件不在启动时加载，DSH 启动后 ${delaySec} 秒自动挂载，改动需重启 DSH 生效。` +
-            `「排除」只是不在这里显示；「禁止懒加载」是硬约束，写进白名单后该插件永远不会被设为懒加载。`,
+            `「禁止懒加载」是硬约束，写进白名单后该插件永远不会被设为懒加载。`,
         ),
 
         // Tab
@@ -559,16 +524,7 @@ window.__ModuleLoader__.load({
               style: tab === 'main' ? S.tabActive : S.tab,
               onClick: () => setTab('main'),
             },
-            `插件 (${mainRows.length})`,
-          ),
-          h(
-            'button',
-            {
-              type: 'button',
-              style: tab === 'excluded' ? S.tabActive : S.tab,
-              onClick: () => setTab('excluded'),
-            },
-            `已排除 (${excludedRows.length})`,
+            `插件 (${installed.length})`,
           ),
           h(
             'button',
@@ -633,9 +589,7 @@ window.__ModuleLoader__.load({
                 { style: S.empty },
                 tab === 'main'
                   ? '没有插件'
-                  : tab === 'excluded'
-                    ? '没有已排除的插件'
-                    : '白名单为空 —— 可在上方输入包名，或在插件页签点「禁止懒加载」',
+                  : '白名单为空 —— 可在上方输入包名，或在插件页签点「禁止懒加载」',
               )
             : rows.map(renderRow),
         ),

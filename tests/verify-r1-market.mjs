@@ -21,7 +21,6 @@ function makeProfile({ bundles, lazyPackages, everLazyPackages }) {
   writeFileSync(join(dir, '.dsh-lazy-mount', 'config.json'), JSON.stringify({
     version: 2,
     lazyPackages,
-    excludedPackages: [],
     order: [],
     delayMs: 20,
     timeoutMs: 200,

@@ -19,7 +19,7 @@ function makeProfile(cfg, bundles) {
   }))
   writeFileSync(join(dir, 'cordis.patch.yml'), '')
   writeFileSync(join(dir, '.dsh-lazy-mount', 'config.json'), JSON.stringify({
-    version: 2, excludedPackages: [], order: [],
+    version: 2, order: [],
     delayMs: 20, timeoutMs: 200, logRetainDays: 7,
     logEnabled: false, applyTraceEnabled: false,
     ...cfg,

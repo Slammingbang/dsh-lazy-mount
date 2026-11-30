@@ -157,6 +157,9 @@ DSH 桌面壳的显示顺序是：host 全部插件 apply 完 → host 发 `read
 | `everLazyPackages` | `[]` | 用户曾配置为懒加载的包（市场关闭时不清除）。市场重新开启时靠它自动恢复，勿手动清空 |
 | `noLazyPackages` | `[]` | **用户白名单**：已知不能懒加载的包，与内置名单叠加生效。可在面板点「禁止懒加载」维护 |
 
+> `excludedPackages` 已在 1.3.0 移除（「排除」功能整体下线，只保留白名单）。旧配置里的该字段
+> 会在下次写盘时被自动丢弃，无需手动清理。
+
 ### 白名单机制
 
 内置名单（改代码才能变）：`@deepseek-ai/*`、`dsh-lazy-mount`、`dshmarket`、`dsh-mnemon`。

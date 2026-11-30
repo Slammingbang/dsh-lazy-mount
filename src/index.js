@@ -104,14 +104,18 @@ function logDir(profileDir) {
 
 /**
  * 懒加载配置。
- * 结构：{ version: 1, lazyPackages: string[], delayMs, timeoutMs, logRetainDays }
+ * 结构：{ version: 2, lazyPackages: string[], noLazyPackages: string[],
+ *         everLazyPackages: string[], order: string[], delayMs, timeoutMs,
+ *         logRetainDays, logEnabled, applyTraceEnabled }
+ *
+ * 只认识这里的字段：旧版本遗留的键（如已移除的 `excludedPackages`）不会被透传，
+ * 下次写盘就自然从 config.json 里消失。
  */
 function readConfig(profileDir) {
   const p = configPath(profileDir)
   const defaults = {
     version: 2,
     lazyPackages: [],
-    excludedPackages: [],
     order: [],
     delayMs: 5000,
     timeoutMs: 30000,
@@ -132,14 +136,19 @@ function readConfig(profileDir) {
   try {
     const raw = JSON.parse(readFileSync(p, 'utf8'))
     const strArr = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string') : [])
+    const num = (v, fallback) => (typeof v === 'number' && Number.isFinite(v) ? v : fallback)
+    const bool = (v, fallback) => (typeof v === 'boolean' ? v : fallback)
     return {
-      ...defaults,
-      ...raw,
+      version: 2,
       lazyPackages: strArr(raw.lazyPackages),
-      excludedPackages: strArr(raw.excludedPackages),
       order: strArr(raw.order),
       everLazyPackages: strArr(raw.everLazyPackages),
       noLazyPackages: strArr(raw.noLazyPackages),
+      delayMs: num(raw.delayMs, defaults.delayMs),
+      timeoutMs: num(raw.timeoutMs, defaults.timeoutMs),
+      logRetainDays: num(raw.logRetainDays, defaults.logRetainDays),
+      logEnabled: bool(raw.logEnabled, defaults.logEnabled),
+      applyTraceEnabled: bool(raw.applyTraceEnabled, defaults.applyTraceEnabled),
     }
   } catch {
     return defaults
@@ -999,9 +1008,6 @@ function mountRoutes(ctx, profileDir, getRuntime) {
           const rank = new Map(nextOrder.map((n, i) => [n, i]))
           installed.sort((a, b) => (rank.get(a.name) ?? 1e9) - (rank.get(b.name) ?? 1e9))
 
-          const excluded = new Set(cfg.excludedPackages ?? [])
-          for (const p of installed) p.excluded = excluded.has(p.name)
-
           // 真实运行状态（懒加载仅存在于 patch 的 disabled 表达式里，不能从 bundles 推）
           const runtime = readRuntimeState(ctx, profileDir, installed.map((p) => p.name))
           for (const p of installed) p.runtime = runtime[p.name] ?? null
@@ -1031,6 +1037,8 @@ function mountRoutes(ctx, profileDir, getRuntime) {
           const pkg = typeof payload.package === 'string' ? payload.package : ''
           const wantLazy = payload.lazy === true
           if (pkg === '') return jsonResponse(res, 400, { ok: false, error: 'package required' })
+
+          const cfg = readConfig(profileDir)
           if (!isManageable(pkg, cfg.noLazyPackages)) {
             const known = KNOWN_INCOMPATIBLE.find((x) => x.name === pkg)
             return jsonResponse(res, 400, {
@@ -1041,7 +1049,6 @@ function mountRoutes(ctx, profileDir, getRuntime) {
             })
           }
 
-          const cfg = readConfig(profileDir)
           let bundles = getBundles(profileDir)
           const inLazy = cfg.lazyPackages.includes(pkg)
           const inBundles = bundles.includes(pkg)
@@ -1081,34 +1088,6 @@ function mountRoutes(ctx, profileDir, getRuntime) {
               bundles,
             })
           }
-        }
-
-        // POST /api/dsh-lazy-mount/exclude  { package, excluded: boolean }
-        if (path === ROUTE_PREFIX + '/exclude' && req.method === 'POST') {
-          const body = await readBody(req)
-          let payload
-          try {
-            payload = JSON.parse(body || '{}')
-          } catch {
-            return jsonResponse(res, 400, { ok: false, error: 'invalid json' })
-          }
-          const pkg = typeof payload.package === 'string' ? payload.package : ''
-          const wantExcluded = payload.excluded === true
-          if (pkg === '') return jsonResponse(res, 400, { ok: false, error: 'package required' })
-
-          const cfg = readConfig(profileDir)
-          const set = new Set(cfg.excludedPackages ?? [])
-          if (wantExcluded) set.add(pkg)
-          else set.delete(pkg)
-          cfg.excludedPackages = [...set]
-          writeConfig(profileDir, cfg)
-
-          return jsonResponse(res, 200, {
-            ok: true,
-            excluded: wantExcluded,
-            message: wantExcluded ? '已排除，不再显示在常用列表' : '已恢复显示',
-            config: cfg,
-          })
         }
 
         // POST /api/dsh-lazy-mount/noLazy  { package, blocked: boolean }
