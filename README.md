@@ -119,6 +119,7 @@ dsh 的 `configEditor.entries()` 只认 `parent.tree.ctx.fiber.entry.id === 'inc
 
 - [CHANGELOG.md](CHANGELOG.md) —— 版本更新记录
 - [docs/KnownIssues.md](docs/KnownIssues.md) —— 已知问题、设计约束、启动耗时分析、白名单说明
+- [docs/发布流程清单.md](docs/发布流程清单.md) —— 发布到 GitHub / npm / 插件市场的完整步骤
 
 ## License
 
