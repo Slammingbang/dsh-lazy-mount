@@ -982,11 +982,52 @@ async function readBody(req) {
   })
 }
 
+/**
+ * 判断这次 HTTP 请求是否应被准入校验拒绝。
+ *
+ * 本插件的路由挂在 webServer 上，默认不受 DSH 的浏览器凭据保护，
+ * 浏览器里任意网页都能直接调用（读配置、改懒加载名单、改白名单）。
+ * 这里接入 Connection 的 Host/Origin 与凭据检查来补上这一层。
+ *
+ * 返回值：
+ *   undefined —— 允许通过；或宿主没有 connection 服务（旧版 DSH，无从校验）
+ *   401 / 403 —— 应按该状态拒绝
+ *
+ * 检查本身抛错时按 403 处理：宁可挡住合法请求，也不能放过未认证请求。
+ */
+function connectionRejection(req, ctx, sctx) {
+  let connection
+  try {
+    connection = sctx?.get?.('connection') ?? ctx?.get?.('connection') ?? ctx?.connection
+  } catch {
+    connection = undefined
+  }
+  if (connection === undefined || typeof connection.requestRejection !== 'function') {
+    return undefined
+  }
+  try {
+    return connection.requestRejection({ headers: req.headers })
+  } catch (e) {
+    log('connection.requestRejection threw: ' + (e?.message ?? String(e)))
+    return 403
+  }
+}
+
 function mountRoutes(ctx, profileDir, getRuntime) {
   return ctx.inject(['webServer'], (sctx) => {
     const handler = async (req, res) => {
       const url = new URL(req.url ?? '/', 'http://127.0.0.1')
       const path = url.pathname
+
+      // 准入校验放在 try 之前：校验本身若抛错要按 403 处理，
+      // 不能被下面的 catch 吞成 500 而漏掉拒绝。
+      const rejection = connectionRejection(req, ctx, sctx)
+      if (rejection !== undefined) {
+        res.statusCode = rejection
+        res.setHeader('content-type', 'text/plain; charset=utf-8')
+        res.end(rejection === 401 ? 'unauthorized' : 'forbidden')
+        return
+      }
 
       try {
         // GET /api/dsh-lazy-mount/state
