@@ -1,10 +1,11 @@
 // 验证 HTTP 路由的准入校验：
-//   1. 宿主没有 connection 服务（旧版 DSH）→ 放行，保持旧行为
-//   2. requestRejection 返回 undefined → 放行
-//   3. 返回 401 → 直接 401，不进入业务逻辑
-//   4. 返回 403 → 直接 403
-//   5. requestRejection 抛错 → 按 403 拒绝
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs'
+//   1. 宿主没有 connection 服务 → 503 失败关闭（不暴露写接口）
+//   2. admit() 返回 { peer } → 放行
+//   3. admit() 返回 { rejection: 401 } → 401
+//   4. 只有 requestRejection 的老版本 DSH：返回 403 → 403
+//   5. 校验抛错 → 503 失败关闭
+//   6. 放行时把 req.headers 原样交给校验方
+import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
 import { pathToFileURL, fileURLToPath } from 'node:url'
@@ -39,23 +40,17 @@ function makeProfile() {
   return dir
 }
 
-// 跑一次 apply，从 fake webServer 里拿到注册的 handler
 async function mountWith(connectionProvider) {
   const dir = makeProfile()
   process.env.DSH_PROFILE_DIR = dir
   let captured = null
   const ctx = {
-    get(name) {
-      if (name === 'connection') return connectionProvider()
-      return undefined
-    },
+    get(name) { return name === 'connection' ? connectionProvider() : undefined },
     inject(deps, cb) {
       cb({
         effect: (fn) => fn(),
-        get(name) { if (name === 'connection') return connectionProvider(); return undefined },
-        webServer: {
-          register(route) { captured = route.handler; return () => {} },
-        },
+        get(name) { return name === 'connection' ? connectionProvider() : undefined },
+        webServer: { register(route) { captured = route.handler; return () => {} } },
       })
       return () => {}
     },
@@ -68,72 +63,76 @@ async function mountWith(connectionProvider) {
 }
 
 function fakeRes() {
-  const res = {
-    statusCode: 200,
-    headers: {},
-    body: undefined,
+  return {
+    statusCode: 200, headers: {}, body: undefined,
     setHeader(k, v) { this.headers[k] = v },
     end(b) { this.body = b },
   }
-  return res
 }
 
 const req = (method, path, headers = {}) => ({ method, url: path, headers })
 
-// --- 场景 1：没有 connection 服务 → 放行 ---
+// --- 场景 1：没有 connection 服务 → 503 ---
 {
-  console.log('\n场景1 旧版 DSH，无 connection 服务')
+  console.log('\n场景1 无 connection 服务（失败关闭）')
   const h = await mountWith(() => undefined)
   const res = fakeRes()
   await h(req('GET', '/api/dsh-lazy-mount/state'), res)
-  console.log('    statusCode =', res.statusCode)
-  check('放行并返回 200', res.statusCode === 200)
-  check('返回了 JSON', typeof res.body === 'string' && res.body.includes('"ok":true'))
+  console.log('    statusCode =', res.statusCode, ' body =', res.body)
+  check('返回 503', res.statusCode === 503)
+  check('不泄露任何配置', res.body === 'admission unavailable')
 }
 
-// --- 场景 2：requestRejection 返回 undefined → 放行 ---
+// --- 场景 2：admit 返回 peer → 放行，且 headers 被传入 ---
 {
-  console.log('\n场景2 准入检查通过')
-  let seenHeaders = null
+  console.log('\n场景2 admit 通过')
+  let seen = null
   const h = await mountWith(() => ({
-    requestRejection({ headers }) { seenHeaders = headers; return undefined },
+    admit({ headers }) { seen = headers; return { peer: { id: 'p1' } } },
   }))
   const res = fakeRes()
   await h(req('GET', '/api/dsh-lazy-mount/state', { cookie: 'a=b' }), res)
-  check('放行并返回 200', res.statusCode === 200)
-  check('把请求头交给了校验方', seenHeaders !== null && seenHeaders.cookie === 'a=b')
+  check('放行返回 200', res.statusCode === 200)
+  check('headers 被交给校验方', seen !== null && seen.cookie === 'a=b')
+  check('返回了业务 JSON', typeof res.body === 'string' && res.body.includes('"ok":true'))
 }
 
-// --- 场景 3：返回 401 → 拒绝，不进入业务 ---
+// --- 场景 3：admit 返回 rejection 401 ---
 {
-  console.log('\n场景3 未认证（401）')
-  const h = await mountWith(() => ({ requestRejection: () => 401 }))
+  console.log('\n场景3 admit 判定 401')
+  const h = await mountWith(() => ({ admit: () => ({ rejection: 401 }) }))
   const res = fakeRes()
   await h(req('GET', '/api/dsh-lazy-mount/state'), res)
-  console.log('    statusCode =', res.statusCode, ' body =', res.body)
   check('返回 401', res.statusCode === 401)
-  check('没有泄露配置内容', res.body === 'unauthorized')
+  check('无业务数据', res.body === 'unauthorized')
 }
 
-// --- 场景 4：写接口同样被拦（POST /noLazy）---
+// --- 场景 4：老版本只有 requestRejection，返回 403 ---
 {
-  console.log('\n场景4 写接口被拦（POST /noLazy）')
+  console.log('\n场景4 老版本 requestRejection 判定 403')
   const h = await mountWith(() => ({ requestRejection: () => 403 }))
   const res = fakeRes()
-  await h(req('POST', '/api/dsh-lazy-mount/noLazy', {}), res)
-  check('返回 403', res.statusCode === 403)
-  check('响应体不含业务数据', res.body === 'forbidden')
+  await h(req('POST', '/api/dsh-lazy-mount/noLazy'), res)
+  check('写接口同样被拦，返回 403', res.statusCode === 403)
+  check('无业务数据', res.body === 'forbidden')
 }
 
-// --- 场景 5：校验本身抛错 → 按 403 ---
+// --- 场景 5：校验抛错 → 503 ---
 {
-  console.log('\n场景5 校验抛错时失败关闭')
-  const h = await mountWith(() => ({
-    requestRejection() { throw new Error('boom') },
-  }))
+  console.log('\n场景5 校验抛错（失败关闭）')
+  const h = await mountWith(() => ({ admit() { throw new Error('boom') } }))
   const res = fakeRes()
   await h(req('GET', '/api/dsh-lazy-mount/state'), res)
-  check('按 403 拒绝', res.statusCode === 403)
+  check('返回 503', res.statusCode === 503)
+}
+
+// --- 场景 6：admit 返回空对象（异常形态）→ 503 ---
+{
+  console.log('\n场景6 admit 返回异常形态')
+  const h = await mountWith(() => ({ admit: () => ({}) }))
+  const res = fakeRes()
+  await h(req('GET', '/api/dsh-lazy-mount/state'), res)
+  check('按 503 拒绝', res.statusCode === 503)
 }
 
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`)

@@ -42,13 +42,17 @@ function makeProfile() {
   return dir
 }
 
-// 捕获 Host 注册的 webServer 处理器，用来直接发请求
+// 捕获 Host 注册的 webServer 处理器，用来直接发请求。
+// connection 服务要提供一个「放行」的 admit，否则路由会被准入校验按 503 挡住
+// —— 本测试只关心排除功能是否删干净，与鉴权无关。
 function makeCtx(capture) {
+  const connection = { admit: () => ({ peer: { id: 'test-peer' } }) }
   return {
-    get: () => undefined,
+    get: (name) => (name === 'connection' ? connection : undefined),
     inject: (deps, cb) => {
       cb({
         effect: (f) => f(),
+        get: (name) => (name === 'connection' ? connection : undefined),
         webServer: {
           register: ({ handler }) => {
             capture.handler = handler

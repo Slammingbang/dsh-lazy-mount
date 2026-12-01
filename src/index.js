@@ -985,15 +985,18 @@ async function readBody(req) {
 /**
  * 判断这次 HTTP 请求是否应被准入校验拒绝。
  *
- * 本插件的路由挂在 webServer 上，默认不受 DSH 的浏览器凭据保护，
- * 浏览器里任意网页都能直接调用（读配置、改懒加载名单、改白名单）。
- * 这里接入 Connection 的 Host/Origin 与凭据检查来补上这一层。
+ * 本插件的路由挂在 webServer 上，比 DSH `/api` 前缀的准入检查更靠前，
+ * 默认不受宿主鉴权保护——浏览器里任意网页都能直接调用（读配置、改懒加载名单、
+ * 改白名单）。这里向 connection 服务要同一个决定。
+ *
+ * 新版本 DSH 暴露 `admit()`，老版本只有 `requestRejection()`，两者都试。
  *
  * 返回值：
- *   undefined —— 允许通过；或宿主没有 connection 服务（旧版 DSH，无从校验）
- *   401 / 403 —— 应按该状态拒绝
+ *   undefined —— 允许通过
+ *   401 / 403 —— 该状态即为拒绝依据
+ *   503       —— 宿主没有 connection 服务（无从校验），失败关闭
  *
- * 检查本身抛错时按 403 处理：宁可挡住合法请求，也不能放过未认证请求。
+ * 「失败关闭」是有意的：校验不可用时宁可让面板报错，也不把写接口暴露出去。
  */
 function connectionRejection(req, ctx, sctx) {
   let connection
@@ -1002,14 +1005,32 @@ function connectionRejection(req, ctx, sctx) {
   } catch {
     connection = undefined
   }
-  if (connection === undefined || typeof connection.requestRejection !== 'function') {
-    return undefined
+  if (connection === undefined || connection === null) return 503
+
+  const request = { headers: req.headers }
+
+  const admit = connection.admit
+  if (typeof admit === 'function') {
+    try {
+      const admission = admit.call(connection, request)
+      if (admission !== null && typeof admission === 'object') {
+        if ('rejection' in admission) return admission.rejection
+        if ('peer' in admission) return undefined
+      }
+      return 503
+    } catch (e) {
+      log('connection.admit threw: ' + (e?.message ?? String(e)))
+      return 503
+    }
   }
+
+  const reject = connection.requestRejection
+  if (typeof reject !== 'function') return 503
   try {
-    return connection.requestRejection({ headers: req.headers })
+    return reject.call(connection, request) ?? undefined
   } catch (e) {
     log('connection.requestRejection threw: ' + (e?.message ?? String(e)))
-    return 403
+    return 503
   }
 }
 
@@ -1019,13 +1040,17 @@ function mountRoutes(ctx, profileDir, getRuntime) {
       const url = new URL(req.url ?? '/', 'http://127.0.0.1')
       const path = url.pathname
 
-      // 准入校验放在 try 之前：校验本身若抛错要按 403 处理，
+      // 准入校验放在 try 之前：校验本身若抛错要按失败关闭处理，
       // 不能被下面的 catch 吞成 500 而漏掉拒绝。
       const rejection = connectionRejection(req, ctx, sctx)
       if (rejection !== undefined) {
         res.statusCode = rejection
         res.setHeader('content-type', 'text/plain; charset=utf-8')
-        res.end(rejection === 401 ? 'unauthorized' : 'forbidden')
+        res.end(
+          rejection === 401 ? 'unauthorized'
+            : rejection === 403 ? 'forbidden'
+              : 'admission unavailable',
+        )
         return
       }
 
