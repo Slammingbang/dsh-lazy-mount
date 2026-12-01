@@ -127,6 +127,11 @@ function readConfig(profileDir) {
     // 用户白名单：已知不能懒加载的包。与内置的 UNMANAGEABLE_NAMES 叠加生效，
     // 用它可以随时补充结论而不必改代码。
     noLazyPackages: [],
+    // 白名单来源标记：这里面的名字是「面板上点『禁止懒加载』按钮」加的（auto）。
+    // 不在其中的白名单项视为「手动输入包名」（manual），用于预声明尚未安装的包。
+    // 语义：auto 项对应的插件一旦被卸载（node_modules 里没了）就自动清理；
+    // manual 项一直保留。旧配置没有这个字段时按「已安装即视为 auto」迁移一次。
+    noLazyAuto: [],
     // 用户曾经配置为懒加载的包（即使后来在插件市场被关闭也不移除）。
     // 用途：市场重新开启该插件时，若它在这份名单里就自动恢复懒加载；
     // 不在名单里则按普通插件走市场默认行为。
@@ -144,6 +149,7 @@ function readConfig(profileDir) {
       order: strArr(raw.order),
       everLazyPackages: strArr(raw.everLazyPackages),
       noLazyPackages: strArr(raw.noLazyPackages),
+      noLazyAuto: strArr(raw.noLazyAuto),
       delayMs: num(raw.delayMs, defaults.delayMs),
       timeoutMs: num(raw.timeoutMs, defaults.timeoutMs),
       logRetainDays: num(raw.logRetainDays, defaults.logRetainDays),
@@ -561,6 +567,56 @@ function listInstalledPlugins(profileDir, userBlocklist) {
     })
   }
   return out
+}
+
+/**
+ * 维护白名单的来源与自动清理（对应「已卸载的插件仍留在白名单」的问题）。
+ *
+ * 规则（区分来源）：
+ *   1. 迁移：旧配置里没有来源标记的白名单项，若当前仍装着 → 视为「按钮加的」(auto)。
+ *      （这类项几乎都是用户在插件页点「禁止懒加载」加的，卸载后应当消失。）
+ *   2. 清理：auto 项对应的插件已卸载（profile 的 node_modules 里目录没了）→ 从
+ *      白名单与来源表里一并移除。
+ *   3. 保留：不在 auto 表里的项（手动输入包名）永远保留，用于预声明尚未安装的包。
+ *
+ * @returns {boolean} 是否改动了配置（调用方负责写盘）
+ */
+function pruneAutoNoLazy(profileDir, cfg) {
+  const nm = join(profileDir, 'node_modules')
+  if (!existsSync(nm)) return false // 连 node_modules 都没有：无从判断，一律不动
+  const isInstalled = (name) => existsSync(join(nm, name))
+  const auto = new Set(Array.isArray(cfg.noLazyAuto) ? cfg.noLazyAuto : [])
+  const blocked = Array.isArray(cfg.noLazyPackages) ? cfg.noLazyPackages : []
+  let changed = false
+
+  // 1) 迁移：已安装的旧白名单项标记为 auto
+  for (const name of blocked) {
+    if (!auto.has(name) && isInstalled(name)) {
+      auto.add(name)
+      changed = true
+    }
+  }
+
+  // 2) 清理：auto 项对应的插件已卸载
+  const pruned = []
+  for (const name of [...auto]) {
+    if (!isInstalled(name)) {
+      auto.delete(name)
+      pruned.push(name)
+      changed = true
+    }
+  }
+
+  if (!changed) return false
+  cfg.noLazyAuto = [...auto]
+  if (pruned.length > 0) {
+    const drop = new Set(pruned)
+    cfg.noLazyPackages = blocked.filter((name) => !drop.has(name))
+    log('pruned uninstalled auto-whitelist: ' + JSON.stringify(pruned))
+  } else {
+    cfg.noLazyPackages = blocked
+  }
+  return true
 }
 
 // ============================================================
@@ -1058,6 +1114,8 @@ function mountRoutes(ctx, profileDir, getRuntime) {
         // GET /api/dsh-lazy-mount/state
         if (path === ROUTE_PREFIX + '/state' && req.method === 'GET') {
           const cfg = readConfig(profileDir)
+          // 先按来源清理「已卸载但残留在白名单」的 auto 项，再列插件
+          if (pruneAutoNoLazy(profileDir, cfg)) writeConfig(profileDir, cfg)
           const bundles = getBundles(profileDir)
           // 只列出 bundles 里的插件：市场上的开启状态是唯一入口。
           // 市场已关闭的插件不显示、也不接管（见 apply() 里的 R1 逻辑）。
@@ -1169,18 +1227,27 @@ function mountRoutes(ctx, profileDir, getRuntime) {
           }
           const pkg = typeof payload.package === 'string' ? payload.package : ''
           const wantBlocked = payload.blocked === true
+          // manual=true 表示「手动输入包名」（预声明尚未安装的包）→ 永久保留；
+          // 缺省/false 表示面板上点「禁止懒加载」按钮加的 → 记入 auto，卸载后自动清理。
+          const manual = payload.manual === true
           if (pkg === '') return jsonResponse(res, 400, { ok: false, error: 'package required' })
 
           const cfg = readConfig(profileDir)
           const set = new Set(cfg.noLazyPackages ?? [])
+          const auto = new Set(Array.isArray(cfg.noLazyAuto) ? cfg.noLazyAuto : [])
           if (wantBlocked) {
             set.add(pkg)
+            // 来源标记：按钮加的进 auto；手动输入的不进 auto（视为 manual）
+            if (manual) auto.delete(pkg)
+            else auto.add(pkg)
             // 拉黑时同时从懒加载名单摘掉，避免下次启动才发现冲突
             cfg.lazyPackages = cfg.lazyPackages.filter((p) => p !== pkg)
           } else {
             set.delete(pkg)
+            auto.delete(pkg)
           }
           cfg.noLazyPackages = [...set]
+          cfg.noLazyAuto = [...auto]
           writeConfig(profileDir, cfg)
           writeLazyPatch(profileDir, cfg.lazyPackages)
 
@@ -1290,6 +1357,9 @@ export function apply(ctx, config) {
     }
     if (changed) writeConfig(profileDir, cfg)
   }
+
+  // 白名单来源清理：插件卸载后自动移除「按钮加的」白名单项（手动输入项保留）
+  if (pruneAutoNoLazy(profileDir, cfg)) writeConfig(profileDir, cfg)
 
   // 清理过期日志（受 logEnabled 控制：关掉日志就不再产生，也无需清理）
   const retainDays = cfg.logRetainDays ?? LOG_RETAIN_DAYS

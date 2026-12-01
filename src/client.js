@@ -326,17 +326,23 @@ window.__ModuleLoader__.load({
         () => new Set(Array.isArray(config.noLazyPackages) ? config.noLazyPackages : []),
         [config.noLazyPackages],
       )
+      // 白名单来源：noLazyAuto 里的是「按钮加的」，卸载后会自动清理；
+      // 不在其中的是「手动输入包名」，永久保留。
+      const noLazyAutoSet = useMemo(
+        () => new Set(Array.isArray(config.noLazyAuto) ? config.noLazyAuto : []),
+        [config.noLazyAuto],
+      )
       // 后端 /state 返回的已知不兼容名单（含原因），按包名索引
       const knownIncompatibleOf = useCallback(
         (pkgName) => (knownIncompatible ?? []).find((x) => x.name === pkgName) ?? null,
         [knownIncompatible],
       )
       const setNoLazy = useCallback(
-        async (pkgName, wantBlocked) => {
+        async (pkgName, wantBlocked, manual = false) => {
           setBusy(pkgName)
           setError('')
           try {
-            const r = await apiPost('/noLazy', { package: pkgName, blocked: wantBlocked })
+            const r = await apiPost('/noLazy', { package: pkgName, blocked: wantBlocked, manual: manual === true })
             setToast(r.message ?? '已保存')
             await reload()
           } catch (e) {
@@ -360,7 +366,7 @@ window.__ModuleLoader__.load({
           setError(`${name} 已在白名单中`)
           return
         }
-        await setNoLazy(name, true)
+        await setNoLazy(name, true, true)
         setDraftPkg('')
       }, [draftPkg, noLazySet, setNoLazy])
       const bundleSet = useMemo(() => new Set(bundles), [bundles])
@@ -402,6 +408,11 @@ window.__ModuleLoader__.load({
           else meta = '未启用'
         }
         const isNoLazyTab = tab === 'noLazy'
+        // 白名单来源标注：按钮加的项卸载后自动消失，手动输入的项永久保留
+        let srcTag = ''
+        if (isNoLazyTab && noLazySet.has(p.name)) {
+          srcTag = noLazyAutoSet.has(p.name) ? ' · 自动（卸载后消失）' : ' · 手动（永久保留）'
+        }
 
         const initial = String(p.displayName || p.name).replace(/^@/, '').charAt(0).toUpperCase()
 
@@ -441,7 +452,7 @@ window.__ModuleLoader__.load({
             h(
               'div',
               { style: S.pkgMeta },
-              `${p.name} · v${p.version}` + (p.hasClient ? ' · 有界面' : '') + ' · ' + meta,
+              `${p.name} · v${p.version}` + (p.hasClient ? ' · 有界面' : '') + ' · ' + meta + srcTag,
             ),
             // 已知不能懒加载的插件：说明原因，避免用户反复尝试
             knownIncompatibleOf(p.name)
