@@ -2,6 +2,34 @@
 
 本项目遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.3.4] — 2026-12-02
+
+### 修复
+
+- **运行时打开/关闭懒加载，插件当场从侧栏消失**。在面板里改开关会立刻重写
+  `cordis.patch.yml`，loader 发现行定义变了就热重载该行 → `disabled` 表达式为真 →
+  插件**就地卸载**，它的 `slots` 注册一并释放，侧栏入口和设置面板立刻消失；而按
+  `delayMs` 唤醒的定时器只在启动 `apply()` 时安排过一次、早已执行完，没有任何代码
+  再把它拉回来。市场里却仍显示「已启用」（`bundles` 没动，这是懒加载的设计）。
+
+  **新契约：当前这次启动内，开关改动只写 `config.json`，绝不重写 `cordis.patch.yml`。**
+  loader 树完全不受影响，插件保持在线；真正的 patch 同步推迟到下次启动，由 `apply()`
+  统一写入。接口返回 `restartRequired: true` / `pendingRestart: true`，文案明确写
+  「将在下次启动 DSH 时生效」。白名单（`/noLazy`）同样不再重写 patch。
+
+  也就是说：**当前启动中开启/关闭懒加载 = 什么都不做，只记下决定；重启后才按新配置执行。**
+
+- **手动关闭懒加载后重启，开关又自己打开**。关闭时只从 `lazyPackages` 移除，没有从
+  `everLazyPackages` 摘除，于是下次启动 `apply()` 的 R1 恢复逻辑（「市场开启 + 历史配置过
+  → 自动恢复」）把它又加回懒加载名单。现在手动关闭会同时清理历史名单；「市场关闭 →
+  重新开启」的自动恢复语义保持不变。
+
+### 测试
+
+- 新增 `tests/verify-runtime-noop.mjs`（4 场景 18 断言）：断言运行时开关不改 patch
+  内容、不改 mtime、不触发 `refresh`，且下次启动 `apply()` 才写入 managed block。
+- 新增 `tests/verify-manual-off-sticky.mjs`（3 场景 11 断言）。
+
 ## [1.3.3] — 2026-12-01
 
 ### 修复

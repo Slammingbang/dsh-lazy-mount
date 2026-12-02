@@ -1012,6 +1012,26 @@ async function mountPackage(ctx, profileDir, packageName, timeoutMs) {
   return { ok: true, created: started, preActive, rows: found.length, pending: pending.length, diagnostics }
 }
 
+/**
+ * 运行时（当前这次启动内）修改开关时，**只写 config.json，绝不重写 cordis.patch.yml**。
+ *
+ * 为什么不能写 patch：
+ *   - 重写 patch 会让 loader 发现该行定义变了 → 热重载那一行；
+ *   - 重载后 disabled 表达式为真 → 插件**当场被卸载**，它的 slots 注册一并释放，
+ *     侧栏入口、设置面板会立刻消失；
+ *   - 而「启动后 N 秒唤醒」的定时器只在 apply() 时安排过一次，早已跑完，
+ *     没有任何后续代码会再把它拉回来 —— 只能重启才恢复。
+ *
+ * 所以这里的语义定为：**改动只落盘，等下次启动 DSH 时由 apply() 统一写 patch 生效。**
+ * 好处是当前进程的 loader 树完全不受影响，界面不会出现「插件凭空消失」。
+ * 返回给前端的 message 必须明确告知需要重启。
+ */
+function runtimeChangeHint(wantLazy, pkg) {
+  return wantLazy
+    ? `已记录：${pkg} 将在下次启动 DSH 时开始懒加载（当前这次启动不受影响）`
+    : `已记录：${pkg} 将在下次启动 DSH 时恢复正常加载（当前这次启动不受影响）`
+}
+
 // ============================================================
 // HTTP 路由
 // ============================================================
@@ -1192,22 +1212,33 @@ function mountRoutes(ctx, profileDir, getRuntime) {
               }
             }
             writeConfig(profileDir, cfg)
-            writeLazyPatch(profileDir, cfg.lazyPackages)
+            // 刻意不写 patch：写了会触发热重载，当前进程里插件会被当场卸载。
+            // 只在 config.json 落盘，下次启动由 apply() 统一同步 patch。
             return jsonResponse(res, 200, {
               ok: true,
               restartRequired: true,
-              message: '已加入懒加载（插件仍在列表中，配置可正常编辑），重启 DSH 后生效',
+              pendingRestart: true,
+              message: runtimeChangeHint(true, pkg),
               config: cfg,
               bundles,
             })
           } else {
             cfg.lazyPackages = cfg.lazyPackages.filter((x) => x !== pkg)
+            // 手动关闭 = 用户明确不想让它懒加载，必须同时从历史名单摘掉。
+            // 否则 apply() 的 R1 恢复逻辑（「市场开启 + 历史配置过 → 自动恢复」）
+            // 会在下次启动时把它又拉回懒加载名单，表现为「关了又自己开起来」。
+            // everLazyPackages 只负责「市场关闭→重新开启」这一种场景的恢复，
+            // 不该覆盖用户的手动关闭。
+            if (Array.isArray(cfg.everLazyPackages)) {
+              cfg.everLazyPackages = cfg.everLazyPackages.filter((x) => x !== pkg)
+            }
             writeConfig(profileDir, cfg)
-            writeLazyPatch(profileDir, cfg.lazyPackages)
+            // 同上：不写 patch，等下次启动统一同步，当前进程保持插件在线。
             return jsonResponse(res, 200, {
               ok: true,
               restartRequired: true,
-              message: '已移出懒加载，重启 DSH 后恢复为正常启动',
+              pendingRestart: true,
+              message: runtimeChangeHint(false, pkg),
               config: cfg,
               bundles,
             })
@@ -1249,7 +1280,8 @@ function mountRoutes(ctx, profileDir, getRuntime) {
           cfg.noLazyPackages = [...set]
           cfg.noLazyAuto = [...auto]
           writeConfig(profileDir, cfg)
-          writeLazyPatch(profileDir, cfg.lazyPackages)
+          // 白名单只影响「能不能被设为懒加载」的判断，不改 patch 里的行，
+          // 因此不需要重写 patch（也就不触发热重载）。
 
           return jsonResponse(res, 200, {
             ok: true,
