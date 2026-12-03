@@ -202,5 +202,43 @@ const byName = Object.fromEntries((st.json.installed ?? []).map((p) => [p.name, 
   check('order 含普通插件', order.includes('pkg-normal'), JSON.stringify(order))
 }
 
+// --- 场景7：内置包也能点「禁止懒加载」写进白名单 ---
+// 内置包本就走不到懒加载那一步（闸门会拒），但面板仍给出「禁止懒加载」按钮，
+// 让结论能落到白名单里统一管理。这里验证这条路径走得通，且带 builtin 标记。
+{
+  console.log('\n场景7 内置包可加入白名单')
+  for (const name of ['dsh-mnemon', 'dshmarket']) {
+    const r = await request(capture.handler, 'POST', '/api/dsh-lazy-mount/noLazy',
+      { package: name, blocked: true, manual: false })
+    check(`${name} 加入白名单返回 200`, r.statusCode === 200, r.statusCode)
+
+    const st2 = await request(capture.handler, 'GET', '/api/dsh-lazy-mount/state')
+    const cfg = st2.json.config
+    check(`${name} 进了 noLazyPackages`, (cfg.noLazyPackages ?? []).includes(name), JSON.stringify(cfg.noLazyPackages))
+    check(`${name} 进了 noLazyAuto`, (cfg.noLazyAuto ?? []).includes(name), JSON.stringify(cfg.noLazyAuto))
+
+    // 关键：加进白名单后仍必须带 builtin 标记 —— 面板据此把它继续留在「插件」页签，
+    // 否则它会从插件页签消失（被当成普通白名单项），让人以为插件没了。
+    const row = (st2.json.installed ?? []).find((p) => p.name === name)
+    check(`${name} 仍在 installed 里`, row !== undefined)
+    check(`${name} 仍带 builtin: true`, row?.builtin === true, String(row?.builtin))
+    check(`${name} builtinMode 未被白名单改变`, row?.builtinMode === (name === 'dsh-mnemon' ? 'locked-off' : 'no-switch'), row?.builtinMode)
+  }
+}
+
+// --- 场景8：内置包解除白名单后一切照旧 ---
+{
+  console.log('\n场景8 内置包可解除白名单')
+  const r = await request(capture.handler, 'POST', '/api/dsh-lazy-mount/noLazy',
+    { package: 'dsh-mnemon', blocked: false })
+  check('解除返回 200', r.statusCode === 200, r.statusCode)
+  const st3 = await request(capture.handler, 'GET', '/api/dsh-lazy-mount/state')
+  const cfg = st3.json.config
+  check('已移出 noLazyPackages', !(cfg.noLazyPackages ?? []).includes('dsh-mnemon'), JSON.stringify(cfg.noLazyPackages))
+  check('已移出 noLazyAuto', !(cfg.noLazyAuto ?? []).includes('dsh-mnemon'), JSON.stringify(cfg.noLazyAuto))
+  const row = (st3.json.installed ?? []).find((p) => p.name === 'dsh-mnemon')
+  check('builtinMode 仍是 locked-off', row?.builtinMode === 'locked-off', row?.builtinMode)
+}
+
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`)
 process.exitCode = fail === 0 ? 0 : 1

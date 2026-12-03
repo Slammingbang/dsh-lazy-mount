@@ -479,10 +479,14 @@ window.__ModuleLoader__.load({
       // 已卸载或不在 bundles 的包名仍保留占位行 —— 那种才是真的只剩个名字。
       // 之前直接从 installed 里 find，而白名单包早被宿主过滤掉了，
       // 于是白名单页签永远显示成 `v?` 的空壳。
+      //
+      // 内置包不列进来：它们始终留在「插件」页签（见 mainRows），在这里再来一份
+      // 会两边重复，且同一条原因配两套按钮文案很容易看糊涂。
       const noLazyRows = useMemo(() => {
         const list = []
         for (const name of noLazySet) {
           const hit = installed.find((p) => p.name === name)
+          if (hit?.builtin === true) continue
           list.push(hit ?? { name, version: '?', displayName: name, description: '', missing: true })
         }
         return list
@@ -490,8 +494,10 @@ window.__ModuleLoader__.load({
 
       // 「插件」页签：白名单里的插件不在这里出现（它们只在白名单页签维护）。
       // 白名单是硬约束，留在插件列表里只会让人反复去点那个永远失败的开关。
+      // 但内置包例外：它们本来就不能懒加载，若因被加进白名单而在插件页签里消失，
+      // 会让人误以为插件没了。所以内置包始终留在插件页签。
       const mainRows = useMemo(
-        () => installed.filter((p) => p.blocked !== true),
+        () => installed.filter((p) => p.blocked !== true || p.builtin === true),
         [installed],
       )
 
@@ -595,33 +601,32 @@ window.__ModuleLoader__.load({
                 )
               : null,
           ),
-          // 白名单按钮：内置包不显示 —— 它本来就不可能被设为懒加载，
-          // 让人"禁止"一个永远开不了的东西只会造成误解。
-          isBuiltin
-            ? null
-            : noLazySet.has(p.name)
-              ? h(
-                  'button',
-                  {
-                    type: 'button',
-                    disabled: isBusy,
-                    style: S.iconBtn,
-                    title: '已在白名单中，点击解除（解除后仍不可懒加载则说明是内置限制）',
-                    onClick: () => void setNoLazy(p.name, false),
-                  },
-                  isNoLazyTab ? '解除' : '白名单中',
-                )
-              : h(
-                  'button',
-                  {
-                    type: 'button',
-                    disabled: isBusy,
-                    style: S.iconBtn,
-                    title: '标记为「不能懒加载」，写进 config.noLazyPackages，以后不再被设为懒加载',
-                    onClick: () => void setNoLazy(p.name, true),
-                  },
-                  '禁止懒加载',
-                ),
+          // 白名单按钮：内置包同样显示。
+          // 内置包本来就走不到懒加载那一步（闸门会拒），但把结论写进白名单
+          // 仍然有价值：它会被归到「白名单」页签，语义上更明确，也方便统一管理。
+          noLazySet.has(p.name)
+            ? h(
+                'button',
+                {
+                  type: 'button',
+                  disabled: isBusy,
+                  style: S.iconBtn,
+                  title: '已在白名单中，点击解除（解除后仍不可懒加载则说明是内置限制）',
+                  onClick: () => void setNoLazy(p.name, false),
+                },
+                isNoLazyTab ? '解除' : '白名单中',
+              )
+            : h(
+                'button',
+                {
+                  type: 'button',
+                  disabled: isBusy,
+                  style: S.iconBtn,
+                  title: '标记为「不能懒加载」，写进 config.noLazyPackages，以后不再被设为懒加载',
+                  onClick: () => void setNoLazy(p.name, true),
+                },
+                '禁止懒加载',
+              ),
           // 懒加载开关：白名单页签下的插件本来就不能懒加载，不显示开关；
           // 内置包按 builtinMode 决定：'no-switch' 不显示，'locked-off' 显示成「关」但点不动。
           isNoLazyTab || hideSwitch

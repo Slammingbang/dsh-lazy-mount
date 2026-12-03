@@ -74,6 +74,11 @@
   | `dsh-lazy-mount`、`dshmarket` | 展示，**无开关** | 一个是懒加载管理器自身，一个是插件管理器；开关它们没有任何意义 |
   | `dsh-mnemon` | 展示，开关显示成**「关」且点不动** | 它不参与懒加载，所以「开」应该是关的；这个关是锁死的（插件硬性不支持） |
 
+  这三行同样有「禁止懒加载」按钮 —— 虽然它们本来就到不了懒加载那一步，
+  但把结论写进白名单仍然有价值，能统一在「白名单」页签里管理。
+  加入白名单后它们**不会**从「插件」页签消失（普通插件会移过去），
+  也不会在「白名单」页签重复出现，避免两边各一份让人看糊涂。
+
   行内标注「内置」，并按包给出各自的原因（不再是一句笼统的套话）。
   内置包不写入 `config.order`（顺序无意义，也没必要撑大配置文件）。
 
@@ -96,9 +101,10 @@
 
 ### 测试
 
-- 新增 `tests/verify-builtin-display.mjs`（6 场景 28 断言）：官方包不下发、
-  本插件/dshmarket 为 `no-switch`、dsh-mnemon 为 `locked-on`、普通插件不受影响、
-  内置包强行调 `/toggle` 仍被拒、内置包不写入 `order`。
+- 新增 `tests/verify-builtin-display.mjs`（8 场景 45 断言）：官方包不下发、
+  本插件/dshmarket 为 `no-switch`、dsh-mnemon 为 `locked-off`、普通插件不受影响、
+  内置包强行调 `/toggle` 仍被拒、内置包不写入 `order`、内置包可加入/解除白名单
+  且 `builtin` 标记不变。
 
 - 新增 `tests/verify-ineligible-consistency.mjs`（6 场景 37 断言）：逐一验证四类闸门的
   `source` 正确、**面板与点击的 reason 逐字相同**、响应带 `package`、
