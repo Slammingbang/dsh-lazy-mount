@@ -18,7 +18,8 @@ window.__ModuleLoader__.load({
 
     // —— 警告样式表 ——
     // 内联 style 在本机主题下改不动文字颜色（设了 color / WebkitTextFillColor 仍是白色），
-    // 说明有更强的规则在起作用。这里直接注入一段样式表，用 !important 压过一切：
+    // 说明有更强的规则在起作用。这里注入一段样式表，用 !important 只把**文字颜色**改成
+    // 琥珀色 —— 不加背景、不加边框、不加粗，保持和普通说明文字一样的排版。
     // !important 的样式表规则优先级高于不带 !important 的内联样式，也不受主题变量影响。
     // 只注入一次（按 id 去重），组件重复挂载不会堆叠。
     const WARN_STYLE_ID = 'dsh-lazy-mount-warn-style'
@@ -27,15 +28,9 @@ window.__ModuleLoader__.load({
       styleEl.id = WARN_STYLE_ID
       styleEl.textContent = [
         '.dlm-warn{',
-        '  background:#d97706 !important;',
-        '  color:#1c1917 !important;',
-        '  -webkit-text-fill-color:#1c1917 !important;',
-        '  font-weight:600 !important;',
-        '  padding:4px 8px !important;',
-        '  border-radius:4px !important;',
-        '  margin-top:6px !important;',
-        '  opacity:1 !important;',
-        '  border-left:3px solid #b45309 !important;',
+        '  color:#d97706 !important;',
+        '  -webkit-text-fill-color:#d97706 !important;',
+        '  background:transparent !important;',
         '}',
       ].join('\n')
       document.head.appendChild(styleEl)
@@ -634,10 +629,10 @@ window.__ModuleLoader__.load({
                   'div',
                   isWarn
                     ? {
-                        // 真正生效的是这个 className 对应的样式表规则（带 !important）；
-                        // 这里的内联样式只作兜底。
+                        // 只改文字颜色（样式表里的 .dlm-warn 带 !important）；
+                        // 排版保持和普通说明文字一致，不加背景/边框/加粗。
                         className: 'dlm-warn',
-                        style: { ...S.pkgMeta, opacity: 1, marginTop: 6 },
+                        style: { ...S.pkgMeta, opacity: 1 },
                       }
                     : { style: { ...S.pkgMeta, opacity: 0.5 } },
                   isWarn
@@ -827,7 +822,7 @@ window.__ModuleLoader__.load({
           h(
             'span',
             { style: { fontSize: 11, fontWeight: 400, opacity: 0.45, marginLeft: 8 } },
-            'UI 1.5.3',
+            'UI 1.5.4',
           ),
         ),
 
