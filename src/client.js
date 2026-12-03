@@ -595,13 +595,28 @@ window.__ModuleLoader__.load({
             // 配色由宿主的 severity 决定，面板不再按 source 猜：
             //   info → 普通灰字（正常状态：管理器自身、用户白名单、官方包）
             //   warn → 橙色警告（真问题：多行 bundle / 自省式 !!js / 运行时坑）
-            // 注意：S.pkgMeta 自带 opacity 0.42，橙色叠上去会被冲淡成灰褐色，
-            // 看上去"根本不是警告色"，所以 warn 档必须把 opacity 顶回 1。
+            //
+            // 警告样式上了四重保险，任一生效就够醒目：
+            //   1. color + WebkitTextFillColor —— 后者能压过主题的 -webkit-text-fill-color，
+            //      只设 color 时在部分 Chromium 主题下文字仍是原本的白色；
+            //   2. 浅橙背景 + 左侧橙色竖条 —— 即使文字色被主题强规则盖掉也能看出是警告；
+            //   3. 加粗；
+            //   4. opacity 顶回 1（S.pkgMeta 自带 0.42，会把橙色冲淡成灰褐色）。
             blockedByEligibility
               ? h(
                   'div',
                   elig.severity === 'warn'
-                    ? { ...S.pkgMeta, opacity: 1, color: '#d97706' }
+                    ? {
+                        ...S.pkgMeta,
+                        opacity: 1,
+                        color: '#d97706',
+                        WebkitTextFillColor: '#d97706',
+                        fontWeight: 600,
+                        background: 'rgba(217,119,6,0.12)',
+                        borderLeft: '3px solid #d97706',
+                        padding: '3px 8px',
+                        borderRadius: 4,
+                      }
                     : { ...S.pkgMeta, opacity: 0.5 },
                   elig.severity === 'warn'
                     ? `⚠ 不支持懒加载：${elig.reason}`
