@@ -35,6 +35,18 @@
 
 ### 修复
 
+- **拒绝提示里硬编码了别的插件名**。原来的文案是固定的「…（dsh-mnemon 是这类）」
+  「…（dsh-aurabot-qq 这类会丢面板）」，于是**任何**插件触发这条规则都显示同一个
+  别人的名字。现在每条提示都按该插件自己的情况生成：
+
+  - 带上自己的包名与自己的主行 id；
+  - 多行 bundle 会**列出它自己的兄弟行**（如 `preset-aurabot-private`、
+    `codex-ui-session-title`），最多 3 个 + 「等 N 行」；
+  - 自省式 `!!js` 会点明*它自己*做了哪件事（回溯 entry / 遍历 `loader.entries()` /
+    调用 `entry.evaluate()` / 读 `options.disabled` / 读 `__jsExpr`）；
+  - `not-installed` / `no-bundle-patch` / `patch-unreadable` / `no-insert-row`
+    等文件层提示也统一带上包名。
+
 - **多行 bundle 的行数统计错误**。`parseInsertRows` 原来把 `config:` 块内嵌的
   `- id:`（agent preset 的 `persona` / `tool-*` / `compaction-*` 子行）也算成 insert 行，
   于是 `dsh-aurabot-qq` 顶层实际只有 **7 行**，却报成「插入了 64 行」。结论（拒绝）没错，
@@ -43,9 +55,9 @@
 
 ### 测试
 
-- 新增 `tests/verify-lazy-eligibility.mjs`（10 场景 35 断言）：普通插件放行、
-  平台判断不误杀、自省式拒绝、多行拒绝、**内嵌 config 不计入行数**、group 拒绝、
-  已 disabled 拒绝、无 patch 拒绝、已开启可关闭、拒绝后加白名单。
+- `tests/verify-lazy-eligibility.mjs` 扩到 10 场景 **41 断言**，新增：提示带自己的包名、
+  列出自己的兄弟行、**提示里不含任何其它插件名**（防回归到硬编码），以及
+  「内嵌 config 不计入行数」。
 
 ## [1.4.0] — 2026-12-03
 

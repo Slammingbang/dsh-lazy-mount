@@ -908,31 +908,38 @@ export function analyzeLazyEligibility(profileDir, packageName) {
   const packageRoot = join(profileDir, 'node_modules', packageName)
   const pkgPath = join(packageRoot, 'package.json')
   if (!existsSync(pkgPath)) {
-    return fail('not-installed', '插件没有安装（在 node_modules 里找不到），无法加入懒加载')
+    return fail('not-installed', `${packageName} 没有安装（在 node_modules 里找不到），无法加入懒加载`)
   }
 
   let pkg
   try {
     pkg = JSON.parse(readFileSync(pkgPath, 'utf8'))
   } catch (e) {
-    return fail('package-unreadable', 'package.json 读不出来：' + String(e?.message ?? e))
+    return fail('package-unreadable', `${packageName} 的 package.json 读不出来：` + String(e?.message ?? e))
   }
 
   // 没有 bundle patch 就没有可定位的行，懒加载无从下手
   const decl = pkg?.dsh?.bundle?.patch
   if (decl === undefined || decl === null) {
-    return fail('no-bundle-patch', '该插件没有声明 dsh.bundle.patch，找不到可禁用的行，不能懒加载')
+    return fail(
+      'no-bundle-patch',
+      `${packageName} 没有声明 dsh.bundle.patch，它的加载方式不在 bundle 层，`
+        + '找不到可禁用的行，不能懒加载。',
+    )
   }
 
   const patchText = extractPatchText(packageRoot)
   if (patchText === null) {
-    return fail('patch-unreadable', 'bundle 的 cordis.patch.yml 读取失败，无法判断能否懒加载')
+    return fail('patch-unreadable', `${packageName} 的 cordis.patch.yml 读取失败，无法判断能否懒加载`)
   }
 
   const rows = parseInsertRows(patchText)
   details.rowCount = rows.length
   if (rows.length === 0) {
-    return fail('no-insert-row', 'bundle patch 里没有 insert 行，无法定位插件行，不能懒加载')
+    return fail(
+      'no-insert-row',
+      `${packageName} 的 bundle patch 里没有 insert 行，定位不到它的插件行，不能懒加载`,
+    )
   }
 
   // 选主行：与 writeLazyPatch 完全一致的规则，保证「检测的」和「要禁用的」是同一行
@@ -946,26 +953,26 @@ export function analyzeLazyEligibility(profileDir, packageName) {
   // 只判「读自身/祖先状态」的表达式；`process.platform === 'win32'` 这类平台判断是安全的，
   // 大量 bundle 用它来二选一工具行，不能一并拦下。
   const SELF_INSPECT_PATTERNS = [
-    /Symbol\.for\(\s*['"]cordis\.entry['"]\s*\)/,
-    /loader\.entries\s*\(/,
-    /\.evaluate\s*\(/,
-    /options\.disabled/,
-    /__jsExpr/,
+    { re: /Symbol\.for\(\s*['"]cordis\.entry['"]\s*\)/, what: '沿 ctx 向上回溯自己的 entry' },
+    { re: /loader\.entries\s*\(/, what: '遍历 loader.entries() 找其它行' },
+    { re: /\.evaluate\s*\(/, what: '调用 entry.evaluate() 重新求值 disabled' },
+    { re: /options\.disabled/, what: '读取行的 options.disabled' },
+    { re: /__jsExpr/, what: '读取 disabled 的 __jsExpr 表达式' },
   ]
-  const jsExprs = patchText
-    .split('\n')
-    // 抓 `disabled: !!js <...>` 之后的内容（含 `>-` 折叠块的正文）
-    .join('\n')
-    .match(/disabled:\s*!!js[\s\S]*?(?=\n\s{0,6}\S|\n\s*-|\Z)/g)
+  const jsExprs = patchText.match(/disabled:\s*!!js[\s\S]*?(?=\n\s{0,6}\S|\n\s*-|\Z)/g)
   if (jsExprs !== null) {
     for (const expr of jsExprs) {
-      const hit = SELF_INSPECT_PATTERNS.find((re) => re.test(expr))
+      const hit = SELF_INSPECT_PATTERNS.find((x) => x.re.test(expr))
       if (hit !== undefined) {
-        details.selfInspectPattern = String(hit)
+        details.selfInspectPattern = String(hit.re)
+        details.selfInspectWhat = hit.what
+        // 提示必须描述「这个插件自己」做了什么 —— 不能借用别的插件名当例子，
+        // 否则任何插件触发这条规则都会显示同一个别人的名字。
         return fail(
           'self-inspecting-js',
-          '该插件的 bundle 用 !!js 表达式读自身/祖先的 disabled 状态，'
-            + '外部禁用主行会让表达式求值崩溃，整个插件起不来（dsh-mnemon 是这类）',
+          `${packageName} 的 bundle 里带了一段 !!js 表达式，它会${hit.what}。`
+            + '懒加载的做法是从外部把主行的 disabled 置为真，这段表达式自己的求值依赖就断了，'
+            + '整个插件会起不来。',
         )
       }
     }
@@ -974,12 +981,18 @@ export function analyzeLazyEligibility(profileDir, packageName) {
   // —— 规则 2：多行 bundle ——
   // 我们只禁用主行，兄弟行仍会正常加载，形成劈开状态。
   if (rows.length > 1) {
-    details.siblingRows = rows.filter((r) => r !== main).map((r) => r.id).slice(0, 10)
+    const siblings = rows.filter((r) => r !== main)
+    details.siblingRows = siblings.map((r) => r.id).slice(0, 10)
+    details.siblingCount = siblings.length
+    // 列出它自己的兄弟行（最多 3 个），让用户一眼看出「哪几行会不管不顾地照跑」。
+    const shown = siblings.slice(0, 3).map((r) => r.id).join('、')
+    const more = siblings.length > 3 ? ` 等 ${String(siblings.length)} 行` : ''
     return fail(
       'multi-row-bundle',
-      `该插件一个 bundle 插入了 ${String(rows.length)} 行（主行 ${main.id} 之外还有 `
-        + `${String(rows.length - 1)} 行）。懒加载只能禁用/唤醒主行，其余行启动即加载，`
-        + '会形成「主行缺席、兄弟行照跑」的劈开状态（dsh-aurabot-qq 这类会丢面板）',
+      `${packageName} 这一个 bundle 里插入了 ${String(rows.length)} 行：主行 `
+        + `「${main.id}」，另外还有 ${shown}${more}。`
+        + `懒加载只能禁用主行「${main.id}」，这 ${String(siblings.length)} 行仍会在启动时照常加载，`
+        + '于是主行缺席、兄弟行照跑，插件会处于半启动状态（典型表现是它的侧栏入口或设置面板不出现）。',
     )
   }
 
@@ -988,7 +1001,8 @@ export function analyzeLazyEligibility(profileDir, packageName) {
   if (mainBlock !== null && /^\s*group:\s*true\s*$/m.test(mainBlock)) {
     return fail(
       'group-row',
-      '该插件的主行是 group（分组行），禁用它会连带折叠整棵子树，副作用不可控，不能懒加载',
+      `${packageName} 的主行「${main.id}」是个分组行（group: true），它下面是整棵子树。`
+        + '禁用分组行会连带折叠子树里的所有行，副作用不可控，所以不能懒加载。',
     )
   }
 
@@ -998,7 +1012,8 @@ export function analyzeLazyEligibility(profileDir, packageName) {
     details.mainRowDisabled = true
     return fail(
       'row-already-disabled',
-      '该插件主行本身已声明 disabled（默认就不加载），懒加载对它没有意义',
+      `${packageName} 的主行「${main.id}」自己已经声明了 disabled，默认就不加载，`
+        + '再套一层懒加载没有意义（它本来就不占启动时间）。',
     )
   }
 

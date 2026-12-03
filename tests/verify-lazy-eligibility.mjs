@@ -199,7 +199,11 @@ const byName = Object.fromEntries((state.json.installed ?? []).map((p) => [p.nam
   console.log('    →', JSON.stringify(e))
   check('判定为不支持', e?.supported === false, JSON.stringify(e))
   check('code = self-inspecting-js', e?.code === 'self-inspecting-js', e?.code)
-  check('原因提到求值崩溃', /崩溃|evaluate/.test(e?.reason ?? ''), e?.reason)
+  check('原因提到求值崩溃', /崩溃|起不来/.test(e?.reason ?? ''), e?.reason)
+  // 提示必须描述「它自己」，不能借用别的插件名当例子（否则所有插件显示同一条别人的提示）
+  check('提示里带自己的包名', /pkg-self-inspect/.test(e?.reason ?? ''), e?.reason)
+  check('提示里不含其它插件名', !/dsh-mnemon|dsh-aurabot-qq|codex-ui/.test(e?.reason ?? ''), e?.reason)
+  check('提示点明它自己做了什么', /回溯|loader\.entries|evaluate|options\.disabled|__jsExpr/.test(e?.reason ?? ''), e?.reason)
 
   const before = readCfg(dir).lazyPackages.length
   const r = await request(capture.handler, 'POST', '/api/dsh-lazy-mount/toggle', { package: 'pkg-self-inspect', lazy: true })
@@ -219,6 +223,9 @@ const byName = Object.fromEntries((state.json.installed ?? []).map((p) => [p.nam
   check('判定为不支持', e?.supported === false, JSON.stringify(e))
   check('code = multi-row-bundle', e?.code === 'multi-row-bundle', e?.code)
   check('原因说明行数', /3 行/.test(e?.reason ?? ''), e?.reason)
+  check('提示里带自己的包名', /pkg-multi-row/.test(e?.reason ?? ''), e?.reason)
+  check('提示列出它自己的兄弟行', /multi-preset-a/.test(e?.reason ?? ''), e?.reason)
+  check('提示不含其它插件名', !/dsh-aurabot-qq|dsh-mnemon/.test(e?.reason ?? ''), e?.reason)
 
   const r = await request(capture.handler, 'POST', '/api/dsh-lazy-mount/toggle', { package: 'pkg-multi-row', lazy: true })
   check('toggle 返回 400', r.statusCode === 400, r.statusCode)
