@@ -689,6 +689,46 @@ function listInstalledPlugins(profileDir, userBlocklist) {
 }
 
 /**
+ * 默认就该在白名单里的包：插件管理器 + 懒加载管理器自己。
+ *
+ * 这两个包永远不能被懒加载（关掉就没人管插件 / 没人管懒加载），
+ * 与其每次靠闸门拒绝，不如启动时就把结论写进白名单 ——
+ * 白名单页签里能直接看到「它们已被标记为不能懒加载」，语义更明确。
+ *
+ * 用 auto 来源标记：若哪天卸载了，会被 pruneAutoNoLazy 自动清掉。
+ * 用户手动把它们移出白名单也不会被强行加回（只在「不存在」时补一次）。
+ *
+ * 只补**确实装着**的包：「@local/dsh-lazy-mount」是改名前的旧包名，
+ * 现在装的是「dsh-lazy-mount」；无条件写入会留下一个永远不存在的白名单项。
+ *
+ * @returns {boolean} 是否改动了配置
+ */
+const DEFAULT_NO_LAZY = ['dsh-lazy-mount', '@local/dsh-lazy-mount', 'dshmarket']
+
+function ensureDefaultNoLazy(profileDir, cfg) {
+  const nm = join(profileDir, 'node_modules')
+  // node_modules 都读不到就无从判断，一律不动（测试/异常环境）
+  if (!existsSync(nm)) return false
+
+  const blocked = Array.isArray(cfg.noLazyPackages) ? [...cfg.noLazyPackages] : []
+  const set = new Set(blocked)
+  const auto = new Set(Array.isArray(cfg.noLazyAuto) ? cfg.noLazyAuto : [])
+  let changed = false
+  for (const name of DEFAULT_NO_LAZY) {
+    // 不存在就别写，免得留个永远不存在的白名单项
+    if (!existsSync(join(nm, name))) continue
+    if (set.has(name)) continue
+    set.add(name)
+    auto.add(name)
+    changed = true
+  }
+  if (!changed) return false
+  cfg.noLazyPackages = [...set]
+  cfg.noLazyAuto = [...auto]
+  return true
+}
+
+/**
  * 维护白名单的来源与自动清理（对应「已卸载的插件仍留在白名单」的问题）。
  *
  * 规则（区分来源）：
@@ -1547,8 +1587,12 @@ function mountRoutes(ctx, profileDir, getRuntime) {
         // GET /api/dsh-lazy-mount/state
         if (path === ROUTE_PREFIX + '/state' && req.method === 'GET') {
           const cfg = readConfig(profileDir)
-          // 先按来源清理「已卸载但残留在白名单」的 auto 项，再列插件
-          if (pruneAutoNoLazy(profileDir, cfg)) writeConfig(profileDir, cfg)
+          // 先补齐「默认就该在白名单」的两个管理器包，再按来源清理
+          // 「已卸载但残留在白名单」的 auto 项，最后列插件。
+          // 两次都可能改动配置，用一个标志合并成一次写盘。
+          let cfgChanged = ensureDefaultNoLazy(profileDir, cfg)
+          if (pruneAutoNoLazy(profileDir, cfg)) cfgChanged = true
+          if (cfgChanged) writeConfig(profileDir, cfg)
           const bundles = getBundles(profileDir)
           // 只列出 bundles 里的插件：市场上的开启状态是唯一入口。
           // 市场已关闭的插件不显示、也不接管（见 apply() 里的 R1 逻辑）。
@@ -1848,8 +1892,12 @@ export function apply(ctx, config) {
     if (changed) writeConfig(profileDir, cfg)
   }
 
-  // 白名单来源清理：插件卸载后自动移除「按钮加的」白名单项（手动输入项保留）
-  if (pruneAutoNoLazy(profileDir, cfg)) writeConfig(profileDir, cfg)
+  // 默认白名单：插件管理器与懒加载管理器自己永远不能被懒加载，
+  // 启动时就把结论落进 config，白名单页签能直接看到。
+  // 再接「插件卸载后自动移除按钮加的项」（手动输入项保留）。
+  let noLazyChanged = ensureDefaultNoLazy(profileDir, cfg)
+  if (pruneAutoNoLazy(profileDir, cfg)) noLazyChanged = true
+  if (noLazyChanged) writeConfig(profileDir, cfg)
 
   // 清理过期日志（受 logEnabled 控制：关掉日志就不再产生，也无需清理）
   const retainDays = cfg.logRetainDays ?? LOG_RETAIN_DAYS
