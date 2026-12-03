@@ -176,21 +176,40 @@ const tryEnable = (name) => request(capture.handler, 'POST', '/api/dsh-lazy-moun
 // --- 场景3：用户白名单 ---
 {
   console.log('\n场景3 用户白名单')
-  // 白名单里的包不会出现在「插件」页签（listInstalledPlugins 用 isManageable 过滤），
-  // 它只在「白名单」页签展示。所以这里不存在「面板行内标注」——
-  // 也就无所谓两套文案打架。但点击开关时仍必须给出准确原因 + 正确的引导动作。
+  // 白名单里的包仍然会出现在 /state 的 installed 里（白名单页签要用它的真实
+  // 版本/图标/描述），但会带上 blocked: true —— 面板据此把它从「插件」页签过滤掉，
+  // 只在「白名单」页签显示。判定与文案同样走 explainIneligible，因此与点击时一致。
+  const row = (stateResp.json.installed ?? []).find((p) => p.name === 'pkg-whitelisted')
   const panel = panels['pkg-whitelisted']
-  check('白名单里的包不出现在插件页签（无行内标注）', panel === undefined, JSON.stringify(panel))
+  console.log('    row.blocked =', row?.blocked, ' lazyEligibility =', JSON.stringify(panel))
+  check('installed 里仍带着它（供白名单页签显示元信息）', row !== undefined)
+  check('带 blocked: true 标记', row?.blocked === true, String(row?.blocked))
+  check('版本号是真实的而非 v?', row?.version === '1.0.0', row?.version)
+  check('面板判定为不支持', panel?.supported === false, JSON.stringify(panel))
+  check('面板 source = whitelist', panel?.source === 'whitelist', panel?.source)
 
   const click = await tryEnable('pkg-whitelisted')
   console.log('    点击:', JSON.stringify({ code: click.json?.code, source: click.json?.source }))
   check('点击返回 400', click.statusCode === 400, click.statusCode)
   check('点击 source = whitelist', click.json?.source === 'whitelist', click.json?.source)
+  // 两处文案逐字一致
+  check('面板与点击的 reason 完全一致', panel?.reason === click.json?.error, `面板=${panel?.reason} / 点击=${click.json?.error}`)
   check('提示带包名', /pkg-whitelisted/.test(click.json?.error ?? ''), click.json?.error)
   check('提示说明是白名单挡住的', /白名单/.test(click.json?.error ?? ''), click.json?.error)
   // 白名单命中时应引导「移出白名单」，而不是「加入白名单」
   check('给 removeFromWhitelist', click.json?.removeFromWhitelist === true, String(click.json?.removeFromWhitelist))
   check('不给 suggestBlock', click.json?.suggestBlock !== true, String(click.json?.suggestBlock))
+}
+
+// --- 场景3b：已卸载的白名单包仍要显示（占位行）---
+{
+  console.log('\n场景3b 只存在于白名单、未安装的包')
+  await request(capture.handler, 'POST', '/api/dsh-lazy-mount/noLazy',
+    { package: 'ghost-not-installed', blocked: true, manual: true })
+  const st = await request(capture.handler, 'GET', '/api/dsh-lazy-mount/state')
+  const row = (st.json.installed ?? []).find((p) => p.name === 'ghost-not-installed')
+  check('未安装的包不出现在 installed', row === undefined)
+  check('但仍留在白名单里', (st.json.config.noLazyPackages ?? []).includes('ghost-not-installed'))
 }
 
 // --- 场景4：正常插件两处都放行 ---

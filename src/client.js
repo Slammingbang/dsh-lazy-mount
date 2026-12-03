@@ -475,8 +475,10 @@ window.__ModuleLoader__.load({
       }, [draftPkg, noLazySet, setNoLazy])
       const bundleSet = useMemo(() => new Set(bundles), [bundles])
 
-      // 白名单页签：既包含已装插件里被拉黑的，也包含只存在于配置里的包名
-      // （后者可能已卸载或不在 bundles，仍要能看到并解除）
+      // 白名单页签：用 installed 里的真实元信息（版本/图标/描述），
+      // 已卸载或不在 bundles 的包名仍保留占位行 —— 那种才是真的只剩个名字。
+      // 之前直接从 installed 里 find，而白名单包早被宿主过滤掉了，
+      // 于是白名单页签永远显示成 `v?` 的空壳。
       const noLazyRows = useMemo(() => {
         const list = []
         for (const name of noLazySet) {
@@ -486,10 +488,17 @@ window.__ModuleLoader__.load({
         return list
       }, [noLazySet, installed])
 
+      // 「插件」页签：白名单里的插件不在这里出现（它们只在白名单页签维护）。
+      // 白名单是硬约束，留在插件列表里只会让人反复去点那个永远失败的开关。
+      const mainRows = useMemo(
+        () => installed.filter((p) => p.blocked !== true),
+        [installed],
+      )
+
       if (loading) return h('div', { style: S.wrap }, '加载中…')
 
       const delaySec = Math.round((config.delayMs ?? 5000) / 1000)
-      const rows = tab === 'main' ? installed : noLazyRows
+      const rows = tab === 'main' ? mainRows : noLazyRows
 
       const renderRow = (p) => {
         const isLazy = lazySet.has(p.name)
@@ -741,7 +750,7 @@ window.__ModuleLoader__.load({
               style: tab === 'main' ? S.tabActive : S.tab,
               onClick: () => setTab('main'),
             },
-            `插件 (${installed.length})`,
+            `插件 (${mainRows.length})`,
           ),
           h(
             'button',

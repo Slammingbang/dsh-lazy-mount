@@ -595,13 +595,26 @@ function readPluginMeta(dir, name, pkg) {
   return { title, description, iconUrl }
 }
 
+/**
+ * 列出 profile 已安装的插件。
+ *
+ * @param userBlocklist 白名单包名。命中者**不再从列表里剔除**，而是带上
+ *   `blocked: true` 返回 —— 白名单页签要用它显示版本号/图标/描述，
+ *   否则白名单里的插件在看板上只能显示成 `v?` 的空壳。
+ *   「不要显示在插件页签」由调用方按 blocked 过滤，职责分清楚。
+ */
 function listInstalledPlugins(profileDir, userBlocklist) {
   const bundles = getBundles(profileDir)
   const nm = join(profileDir, 'node_modules')
   const out = []
 
+  const blockedSet = new Set(Array.isArray(userBlocklist) ? userBlocklist : [])
+
   for (const name of bundles) {
-    if (!isManageable(name, userBlocklist)) continue
+    // 只排除「永久不可管理」的（官方包 / 本插件 / dshmarket / dsh-mnemon）。
+    // 白名单命中的不再排除：打上 blocked 标记返回，供白名单页签显示真实元信息。
+    if (!isManageable(name, null)) continue
+    const blocked = blockedSet.has(name)
     const dir = join(nm, name)
     const pj = join(dir, 'package.json')
     if (!existsSync(pj)) {
@@ -614,6 +627,7 @@ function listInstalledPlugins(profileDir, userBlocklist) {
         hasBundle: false,
         hasClient: false,
         missing: true,
+        blocked,
       })
       continue
     }
@@ -621,7 +635,10 @@ function listInstalledPlugins(profileDir, userBlocklist) {
     try {
       pkg = JSON.parse(readFileSync(pj, 'utf8'))
     } catch {
-      out.push({ name, version: '?', displayName: name, description: '', iconUrl: undefined, hasBundle: false, hasClient: false })
+      out.push({
+        name, version: '?', displayName: name, description: '',
+        iconUrl: undefined, hasBundle: false, hasClient: false, blocked,
+      })
       continue
     }
     const meta = readPluginMeta(dir, name, pkg)
@@ -633,6 +650,7 @@ function listInstalledPlugins(profileDir, userBlocklist) {
       iconUrl: meta.iconUrl,
       hasBundle: pkg?.dsh?.bundle !== undefined,
       hasClient: pkg?.dsh?.client !== undefined,
+      blocked,
     })
   }
   return out
@@ -1521,6 +1539,8 @@ function mountRoutes(ctx, profileDir, getRuntime) {
             p.runtime = runtime[p.name] ?? null
             // 与 /toggle 共用 explainIneligible：面板行内标注 = 点击时的拒绝理由。
             // 已在懒加载名单里的包跳过检测（它反正已经在用了，别去否定现状）。
+            // 白名单里的包**照常检测**：白名单页签也要显示「为什么它不能懒加载」，
+            // 这样用户才知道自己当初为什么把它加进来、要不要解除。
             if (cfg.lazyPackages.includes(p.name)) {
               p.lazyEligibility = { supported: true, reason: null, code: null, source: null }
             } else {

@@ -68,11 +68,23 @@
   但数字是假的，用户看了不敢信。现在只有 insert 直接子缩进上的 `- id:` 才计入，
   `name` 也只取该行自己的。
 
+- **白名单页签显示成 `v?` 空壳，且没有任何原因说明**。`listInstalledPlugins()`
+  按白名单过滤后，白名单里的包在 `/state` 的 `installed` 里彻底消失，面板只能在
+  白名单页签用名字占位 → 版本永远是 `v?`、没有图标和描述、也看不到「为什么它被拉黑」。
+
+  现在 `listInstalledPlugins()` 不再剔除白名单命中的包，而是带上 `blocked: true`
+  返回真实元信息（版本 / 图标 / 描述 / 显示名）；面板按 `blocked` 把它们从「插件」
+  页签过滤掉、只在「白名单」页签显示，并按 `explainIneligible()` 的结论在行内给出原因
+  —— 白名单命中会显示「在你的白名单里…要开启请先把它移出白名单」，而手写名单命中
+  会显示它真正的技术原因（如 `dsh-whale-widget` 的「靠 apply 时注册前端注入行」）。
+  「插件 (N)」的计数也同步排除白名单项。
+
 ### 测试
 
-- 新增 `tests/verify-ineligible-consistency.mjs`（5 场景 30 断言）：逐一验证四类闸门的
+- 新增 `tests/verify-ineligible-consistency.mjs`（6 场景 37 断言）：逐一验证四类闸门的
   `source` 正确、**面板与点击的 reason 逐字相同**、响应带 `package`、
-  引导动作与 `source` 匹配；并确认白名单里的包本就不出现在插件页签。
+  引导动作与 `source` 匹配；并验证白名单里的包带 `blocked: true` 且保留真实版本号，
+  以及「只在白名单、未安装」的包名仍能显示占位行。
 
 - `tests/verify-lazy-eligibility.mjs` 扩到 10 场景 **41 断言**，新增：提示带自己的包名、
   列出自己的兄弟行、**提示里不含任何其它插件名**（防回归到硬编码），以及
