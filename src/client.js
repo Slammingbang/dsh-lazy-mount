@@ -596,12 +596,10 @@ window.__ModuleLoader__.load({
             //   info → 普通灰字（正常状态：管理器自身、用户白名单、官方包）
             //   warn → 橙色警告（真问题：多行 bundle / 自省式 !!js / 运行时坑）
             //
-            // 警告样式上了四重保险，任一生效就够醒目：
-            //   1. color + WebkitTextFillColor —— 后者能压过主题的 -webkit-text-fill-color，
-            //      只设 color 时在部分 Chromium 主题下文字仍是原本的白色；
-            //   2. 浅橙背景 + 左侧橙色竖条 —— 即使文字色被主题强规则盖掉也能看出是警告；
-            //   3. 加粗；
-            //   4. opacity 顶回 1（S.pkgMeta 自带 0.42，会把橙色冲淡成灰褐色）。
+            // 警告样式不再依赖「文字颜色能不能生效」，改成实心橙底警示条：
+            //   background #d97706 + 深色字 + 加粗 + opacity 顶回 1。
+            // 只要样式对象被应用，就一定是一块橙色条，不受主题覆盖文字色的影响。
+            // （S.pkgMeta 自带 opacity 0.42，必须顶回 1，否则整块会变淡。）
             blockedByEligibility
               ? h(
                   'div',
@@ -609,13 +607,15 @@ window.__ModuleLoader__.load({
                     ? {
                         ...S.pkgMeta,
                         opacity: 1,
-                        color: '#d97706',
-                        WebkitTextFillColor: '#d97706',
+                        // 实心橙底 + 深色字：完全不依赖「文字颜色能不能被主题覆盖」这件事。
+                        // 只要样式生效，就一定是一块橙色的警示条。
+                        background: '#d97706',
+                        color: '#1c1917',
+                        WebkitTextFillColor: '#1c1917',
                         fontWeight: 600,
-                        background: 'rgba(217,119,6,0.12)',
-                        borderLeft: '3px solid #d97706',
-                        padding: '3px 8px',
+                        padding: '4px 8px',
                         borderRadius: 4,
+                        marginTop: 6,
                       }
                     : { ...S.pkgMeta, opacity: 0.5 },
                   elig.severity === 'warn'
@@ -795,7 +795,19 @@ window.__ModuleLoader__.load({
       return h(
         'div',
         { style: S.wrap },
-        h('h2', { style: S.h2 }, '懒加载管理'),
+        h(
+          'h2',
+          { style: S.h2 },
+          '懒加载管理',
+          // 客户端构建标记：用于区分「宿主版本」与「渲染进程实际加载的 client.js 版本」。
+          // 宿主版本可能已是新版，但渲染进程可能还在用旧的 client 缓存；
+          // 看到这个标记变了，才说明 UI 代码真的换新了。
+          h(
+            'span',
+            { style: { fontSize: 11, fontWeight: 400, opacity: 0.45, marginLeft: 8 } },
+            'UI 1.5.2',
+          ),
+        ),
 
         h(
           'p',
