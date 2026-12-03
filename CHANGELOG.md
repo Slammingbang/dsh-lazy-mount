@@ -12,21 +12,26 @@
 
   | 拒绝原因（code） | 含义 |
   |---|---|
-  | `self-inspecting-js` | bundle 用 `!!js` 读自身/祖先 disabled 状态（读 `loader.entries()`、`entry.evaluate()`、`options.disabled`、`__jsExpr`）。外部禁用主行会让表达式求值崩溃 —— `dsh-mnemon` 属此类 |
-  | `multi-row-bundle` | 一个 bundle 插入多行，我们只能禁主行，兄弟行照跑，形成「主行缺席、兄弟行照跑」的劈开状态 —— `dsh-aurabot-qq`（1 宿主行 + 6 preset 行）会丢侧栏面板 |
+  | `self-inspecting-js` | bundle 用 `!!js` 读自身/祖先 disabled 状态（读 `loader.entries()`、`entry.evaluate()`、`options.disabled`、`__jsExpr`），外部禁用主行会让表达式求值崩溃 |
+  | `multi-row-bundle` | 一个 bundle 插入多行，我们只能禁主行，兄弟行照跑，形成「主行缺席、兄弟行照跑」的劈开状态 |
   | `group-row` | 主行是 `group`，禁用会连带折叠整棵子树 |
   | `row-already-disabled` | 主行本身已声明 `disabled`，懒加载没有意义 |
   | `no-bundle-patch` | 没声明 `dsh.bundle.patch`，定位不到行 |
   | `patch-unreadable` / `no-insert-row` / `package-unreadable` / `not-installed` | 文件层问题 |
 
-  拒绝时 `/toggle` 返回 **400**，带 `code`、`reason`、`suggestBlock: true`，且
-  **不写任何配置**（开关保持关闭）。面板弹出引导卡片，一键「加入白名单」。
+  每条提示都按该插件自己的情况生成：带它自己的包名与主行 id；多行 bundle 会列出
+  **它自己的**兄弟行（如 `preset-aurabot-private`、`codex-ui-session-title`，最多 3 个
+  + 「等 N 行」）；自省式 `!!js` 会点明**它自己**做了哪件事（回溯 entry / 遍历
+  `loader.entries()` / 调 `entry.evaluate()` / 读 `options.disabled` / 读 `__jsExpr`）。
+
+  拒绝时 `/toggle` 返回 **400**，带 `code`、`reason`、`source`、`package`，且
+  **不写任何配置**（开关保持关闭）。
 
   注意：`process.platform === 'win32'` 这类平台判断的 `!!js` 是安全的，不会被误判成
   自省式表达式（大量 bundle 用它二选一来挂工具行）。
 
 - **面板提前标示不支持**。`/state` 为每个插件附带 `lazyEligibility`
-  （`{ supported, reason, code }`），不支持的行开关直接置灰、行内显示原因，
+  （`{ supported, reason, code, source }`），不支持的行开关直接置灰、行内显示原因，
   不用点一下才知道。已处于懒加载中的行不拦，仍允许关闭。
 
 - **启动时清扫历史遗留的不合规项**。老版本放进去的多行/自省式插件（如
@@ -35,17 +40,27 @@
 
 ### 修复
 
-- **拒绝提示里硬编码了别的插件名**。原来的文案是固定的「…（dsh-mnemon 是这类）」
-  「…（dsh-aurabot-qq 这类会丢面板）」，于是**任何**插件触发这条规则都显示同一个
-  别人的名字。现在每条提示都按该插件自己的情况生成：
+- **面板行内标注与点击时的提示统一成一套**。此前两处走的代码路径不同：
+  面板行内把「静态体检结果」和「手写名单 `KNOWN_INCOMPATIBLE`」当两个来源各显示一条，
+  点击时则只有静态体检走卡片，手写名单命中只弹一行红字、**不带包名、没有操作按钮**。
 
-  - 带上自己的包名与自己的主行 id；
-  - 多行 bundle 会**列出它自己的兄弟行**（如 `preset-aurabot-private`、
-    `codex-ui-session-title`），最多 3 个 + 「等 N 行」；
-  - 自省式 `!!js` 会点明*它自己*做了哪件事（回溯 entry / 遍历 `loader.entries()` /
-    调用 `entry.evaluate()` / 读 `options.disabled` / 读 `__jsExpr`）；
-  - `not-installed` / `no-bundle-patch` / `patch-unreadable` / `no-insert-row`
-    等文件层提示也统一带上包名。
+  现在宿主只有一个出口 `explainIneligible()`，按固定顺序判定并给出统一解释：
+
+  | 顺序 | 闸门 | `source` | 引导动作 |
+  |---|---|---|---|
+  | 1 | 内置黑名单（`@deepseek-ai/*`、本插件、dshmarket、dsh-mnemon） | `builtin` | 无（硬约束） |
+  | 2 | 手写名单 `KNOWN_INCOMPATIBLE`（运行时坑，静态分析看不出来） | `known-incompatible` | 无（硬约束） |
+  | 3 | 用户白名单 `noLazyPackages` | `whitelist` | **移出白名单** |
+  | 4 | 静态体检 `analyzeLazyEligibility` | `static` | **加入白名单** |
+
+  `/state`（面板行内）与 `/toggle`（点击）都调它，因此 `reason` / `code` / `source`
+  逐字相同；拒绝响应一律带 `package` 说清是哪个包，并按 `source` 给 `suggestBlock`
+  或 `removeFromWhitelist`。面板去掉重复渲染，只显示一条原因；卡片按钮随 `source` 变化
+  （「加入白名单」/「移出白名单并重试」/ 仅「知道了」）。
+
+- **手写名单此前其实没拦住开关**。`isManageable()` 只查内置黑名单与用户白名单，
+  **不查 `KNOWN_INCOMPATIBLE`** —— 所以 `dsh-whale-widget` 只是面板上显示一条警告，
+  真点开关是能打开的。现在闸门统一走 `explainIneligible()`，这类插件会被真正拒绝。
 
 - **多行 bundle 的行数统计错误**。`parseInsertRows` 原来把 `config:` 块内嵌的
   `- id:`（agent preset 的 `persona` / `tool-*` / `compaction-*` 子行）也算成 insert 行，
@@ -54,6 +69,10 @@
   `name` 也只取该行自己的。
 
 ### 测试
+
+- 新增 `tests/verify-ineligible-consistency.mjs`（5 场景 30 断言）：逐一验证四类闸门的
+  `source` 正确、**面板与点击的 reason 逐字相同**、响应带 `package`、
+  引导动作与 `source` 匹配；并确认白名单里的包本就不出现在插件页签。
 
 - `tests/verify-lazy-eligibility.mjs` 扩到 10 场景 **41 断言**，新增：提示带自己的包名、
   列出自己的兄弟行、**提示里不含任何其它插件名**（防回归到硬编码），以及

@@ -1,0 +1,220 @@
+// 验证「面板行内标注」与「点击开关时的拒绝提示」用的是同一套判定与文案。
+//
+// 背景（真实缺陷）：此前两处走的是不同代码路径 ——
+//   - 面板行内：/state 的 lazyEligibility（静态体检）+ knownIncompatible（手写名单）两套来源
+//   - 点击时：静态体检走橙色卡片；手写名单只弹一行红字，且不带包名、没有操作按钮
+// 于是同一个插件会「面板上说一套、点下去说另一套」。
+//
+// 现在的契约：宿主只有一个 explainIneligible() 出口，按固定顺序判定
+//   内置黑名单 → 手写名单 KNOWN_INCOMPATIBLE → 用户白名单 → 静态体检
+// /state 与 /toggle 都调它，因此两者的 reason / code / source 必须逐字相同；
+// 并且拒绝响应必须带 package（说清是哪个包），按 source 给正确的引导动作：
+//   static              → suggestBlock（提示加入白名单）
+//   whitelist           → removeFromWhitelist（提示移出白名单）
+//   builtin / known     → 两者都不给（硬约束，无可操作项）
+import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
+import { join, dirname } from 'node:path'
+import { tmpdir } from 'node:os'
+import { pathToFileURL, fileURLToPath } from 'node:url'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const pluginFile = join(here, '..', 'src', 'index.js')
+const mod = await import(pathToFileURL(pluginFile).href)
+
+// 每个包对应一种「被拦下的原因」，以及它的 patch 形态
+const CASES = {
+  // 手写名单里的（运行时坑，静态分析看不出来）
+  'dsh-whale-widget': `- insert:
+    - id: whale
+      name: dsh-whale-widget
+`,
+  // 多行 bundle → 静态体检拒绝
+  'pkg-multi': `- insert:
+    - id: multi-main
+      name: pkg-multi
+    - id: multi-a
+      name: '@deepseek-ai/dsh-agent-preset'
+`,
+  // 正常单行 → 可开启
+  'pkg-fine': `- insert:
+    - id: fine-row
+      name: pkg-fine
+`,
+  // 用来测「用户白名单」闸门
+  'pkg-whitelisted': `- insert:
+    - id: wl-row
+      name: pkg-whitelisted
+`,
+}
+
+function makeProfile() {
+  const dir = mkdtempSync(join(tmpdir(), 'lm-unify-'))
+  mkdirSync(join(dir, 'node_modules'), { recursive: true })
+  mkdirSync(join(dir, '.dsh-lazy-mount'), { recursive: true })
+  writeFileSync(join(dir, 'cordis.yml'), '[]')
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({
+    name: 'dsh-profile-desktop',
+    dsh: { profile: { bundles: ['dsh-lazy-mount', ...Object.keys(CASES)] } },
+  }))
+  writeFileSync(join(dir, 'cordis.patch.yml'), '')
+  writeFileSync(join(dir, '.dsh-lazy-mount', 'config.json'), JSON.stringify({
+    version: 2,
+    lazyPackages: [],
+    everLazyPackages: [],
+    // pkg-whitelisted 由用户手动加进白名单，用来验证 whitelist 闸门
+    noLazyPackages: ['pkg-whitelisted'],
+    noLazyAuto: [],
+    order: [], delayMs: 20, timeoutMs: 2000, logRetainDays: 7,
+    logEnabled: false, applyTraceEnabled: false,
+  }))
+  for (const [name, patch] of Object.entries(CASES)) {
+    const d = join(dir, 'node_modules', name)
+    mkdirSync(d, { recursive: true })
+    writeFileSync(join(d, 'package.json'), JSON.stringify({
+      name, version: '1.0.0', dsh: { bundle: { patch: './cordis.patch.yml' } },
+    }))
+    writeFileSync(join(d, 'cordis.patch.yml'), patch)
+  }
+  return dir
+}
+
+function makeCtx(capture) {
+  const connection = { admit: () => ({ peer: { id: 'test-peer' } }) }
+  const get = (n) => (n === 'connection' ? connection : undefined)
+  return {
+    get,
+    inject: (deps, cb) => {
+      cb({
+        effect: (f) => f(),
+        get,
+        webServer: { register: ({ handler }) => { capture.handler = handler; return () => {} } },
+      })
+      return () => {}
+    },
+    effect: (f) => f(),
+  }
+}
+
+async function request(handler, method, path, body) {
+  const req = {
+    method, url: path,
+    on(event, cb) {
+      if (event === 'data' && body !== undefined) cb(JSON.stringify(body))
+      if (event === 'end') cb()
+      return this
+    },
+    destroy() {},
+  }
+  let statusCode = 0
+  let text = ''
+  const res = {
+    set statusCode(v) { statusCode = v },
+    get statusCode() { return statusCode },
+    setHeader() {}, end(t) { text = t },
+  }
+  await handler(req, res)
+  let json = null
+  try { json = JSON.parse(text) } catch {}
+  return { statusCode, json }
+}
+
+let pass = 0
+let fail = 0
+const check = (name, cond, extra) => {
+  console.log((cond ? '  [OK]  ' : '  [FAIL]') + ' ' + name + (cond ? '' : `   → ${extra ?? ''}`))
+  cond ? pass++ : fail++
+}
+
+const dir = makeProfile()
+process.env.DSH_PROFILE_DIR = dir
+const capture = {}
+mod.apply(makeCtx(capture), {})
+await new Promise((r) => setTimeout(r, 300))
+
+const stateResp = await request(capture.handler, 'GET', '/api/dsh-lazy-mount/state')
+const panels = Object.fromEntries((stateResp.json.installed ?? []).map((p) => [p.name, p.lazyEligibility]))
+
+/** 点一次开关，返回拒绝响应 */
+const tryEnable = (name) => request(capture.handler, 'POST', '/api/dsh-lazy-mount/toggle', { package: name, lazy: true })
+
+// --- 场景1：手写名单（dsh-whale-widget 同类）---
+{
+  console.log('\n场景1 手写名单（KNOWN_INCOMPATIBLE）')
+  const panel = panels['dsh-whale-widget']
+  const click = await tryEnable('dsh-whale-widget')
+  console.log('    面板:', JSON.stringify(panel))
+  console.log('    点击:', click.status, JSON.stringify({ code: click.json?.code, source: click.json?.source }))
+
+  check('面板判定为不支持', panel?.supported === false, JSON.stringify(panel))
+  check('面板 source = known-incompatible', panel?.source === 'known-incompatible', panel?.source)
+  check('点击返回 400', click.statusCode === 400, click.statusCode)
+  check('点击 source = known-incompatible', click.json?.source === 'known-incompatible', click.json?.source)
+  // 核心：两处文案逐字相同
+  check('面板与点击的 reason 完全一致', panel?.reason === click.json?.error, `面板=${panel?.reason} / 点击=${click.json?.error}`)
+  check('提示里带包名', /dsh-whale-widget/.test(click.json?.error ?? ''), click.json?.error)
+  // 硬约束：不该引导加入白名单
+  check('不给 suggestBlock（硬约束）', click.json?.suggestBlock !== true, String(click.json?.suggestBlock))
+  check('不给 removeFromWhitelist', click.json?.removeFromWhitelist !== true)
+  check('响应带 package 说清是哪个包', click.json?.package === 'dsh-whale-widget', click.json?.package)
+}
+
+// --- 场景2：静态体检（多行 bundle）---
+{
+  console.log('\n场景2 静态体检（多行 bundle）')
+  const panel = panels['pkg-multi']
+  const click = await tryEnable('pkg-multi')
+  console.log('    面板:', JSON.stringify(panel))
+  check('面板判定为不支持', panel?.supported === false)
+  check('面板 source = static', panel?.source === 'static', panel?.source)
+  check('点击 source = static', click.json?.source === 'static', click.json?.source)
+  check('面板与点击的 reason 完全一致', panel?.reason === click.json?.error, `面板=${panel?.reason} / 点击=${click.json?.error}`)
+  check('提示带自己的包名', /pkg-multi/.test(click.json?.error ?? ''))
+  check('给 suggestBlock（可加入白名单）', click.json?.suggestBlock === true, String(click.json?.suggestBlock))
+  check('不给 removeFromWhitelist', click.json?.removeFromWhitelist !== true)
+}
+
+// --- 场景3：用户白名单 ---
+{
+  console.log('\n场景3 用户白名单')
+  // 白名单里的包不会出现在「插件」页签（listInstalledPlugins 用 isManageable 过滤），
+  // 它只在「白名单」页签展示。所以这里不存在「面板行内标注」——
+  // 也就无所谓两套文案打架。但点击开关时仍必须给出准确原因 + 正确的引导动作。
+  const panel = panels['pkg-whitelisted']
+  check('白名单里的包不出现在插件页签（无行内标注）', panel === undefined, JSON.stringify(panel))
+
+  const click = await tryEnable('pkg-whitelisted')
+  console.log('    点击:', JSON.stringify({ code: click.json?.code, source: click.json?.source }))
+  check('点击返回 400', click.statusCode === 400, click.statusCode)
+  check('点击 source = whitelist', click.json?.source === 'whitelist', click.json?.source)
+  check('提示带包名', /pkg-whitelisted/.test(click.json?.error ?? ''), click.json?.error)
+  check('提示说明是白名单挡住的', /白名单/.test(click.json?.error ?? ''), click.json?.error)
+  // 白名单命中时应引导「移出白名单」，而不是「加入白名单」
+  check('给 removeFromWhitelist', click.json?.removeFromWhitelist === true, String(click.json?.removeFromWhitelist))
+  check('不给 suggestBlock', click.json?.suggestBlock !== true, String(click.json?.suggestBlock))
+}
+
+// --- 场景4：正常插件两处都放行 ---
+{
+  console.log('\n场景4 正常插件：面板与点击都放行')
+  const panel = panels['pkg-fine']
+  check('面板 supported = true', panel?.supported === true, JSON.stringify(panel))
+  check('面板没有 reason', !panel?.reason, String(panel?.reason))
+  const click = await tryEnable('pkg-fine')
+  check('点击返回 200', click.statusCode === 200, click.statusCode)
+}
+
+// --- 场景5：内置包前缀（@deepseek-ai/*）说明里带包名 ---
+{
+  console.log('\n场景5 内置官方包前缀')
+  // 官方包不会出现在 installed 列表（isManageable 过滤），直接打 /toggle 看宿主解释
+  const click = await request(capture.handler, 'POST', '/api/dsh-lazy-mount/toggle',
+    { package: '@deepseek-ai/dsh-client-ui-chat', lazy: true })
+  console.log('    →', click.statusCode, JSON.stringify({ source: click.json?.source, code: click.json?.code }))
+  check('返回 400', click.statusCode === 400, click.statusCode)
+  check('source = builtin', click.json?.source === 'builtin', click.json?.source)
+  check('提示带包名', /@deepseek-ai\/dsh-client-ui-chat/.test(click.json?.error ?? ''), click.json?.error)
+  check('不给 suggestBlock', click.json?.suggestBlock !== true)
+}
+
+console.log(`\n结果：${pass} 通过 / ${fail} 失败`)
+process.exitCode = fail === 0 ? 0 : 1

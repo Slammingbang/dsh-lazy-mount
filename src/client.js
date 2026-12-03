@@ -308,8 +308,6 @@ window.__ModuleLoader__.load({
       const [tab, setTab] = useState('main')
       const [logs, setLogs] = useState(null)
       const [showLogs, setShowLogs] = useState(false)
-      // 已知不能懒加载的插件及原因，由 /state 提供
-      const [knownIncompatible, setKnownIncompatible] = useState([])
       // 白名单页签里手动输入包名用的草稿
       const [draftPkg, setDraftPkg] = useState('')
       // 「不能懒加载」体检拒绝后弹出的引导卡片：{ package, reason, code }
@@ -322,7 +320,6 @@ window.__ModuleLoader__.load({
           setConfig(data.config ?? { lazyPackages: [] })
           setBundles(Array.isArray(data.bundles) ? data.bundles : [])
           setInstalled(Array.isArray(data.installed) ? data.installed : [])
-          setKnownIncompatible(Array.isArray(data.knownIncompatible) ? data.knownIncompatible : [])
         } catch (e) {
           setError(String(e?.message ?? e))
         } finally {
@@ -383,13 +380,26 @@ window.__ModuleLoader__.load({
             await reload()
           } catch (e) {
             const payload = e?.payload ?? {}
-            // 宿主在开启前做了「能否懒加载」体检，拒绝时会带 suggestBlock + 原因。
-            // 这种情况把提示升级成带「加入白名单」按钮的卡片，而不是普通红字。
-            if (payload.suggestBlock === true) {
+            // 宿主拒绝时按 source 区分引导动作：
+            //   static            → 插件本身不行，引导「加入白名单」
+            //   whitelist         → 是白名单挡住了，引导「移出白名单」
+            //   builtin / known   → 硬约束，只能「知道了」
+            if (payload.suggestBlock === true || payload.removeFromWhitelist === true) {
               setBlockPrompt({
                 package: payload.package ?? pkgName,
                 reason: payload.error ?? String(e?.message ?? e),
                 code: payload.code ?? null,
+                source: payload.source ?? null,
+                action: payload.removeFromWhitelist === true ? 'unblock' : 'block',
+              })
+            } else if (payload.package !== undefined) {
+              // 内置/手写名单这类硬约束：也给完整卡片（带包名与原因），只是没有操作按钮
+              setBlockPrompt({
+                package: payload.package,
+                reason: payload.error ?? String(e?.message ?? e),
+                code: payload.code ?? null,
+                source: payload.source ?? null,
+                action: 'none',
               })
             } else {
               setError(String(e?.message ?? e))
@@ -415,11 +425,8 @@ window.__ModuleLoader__.load({
         () => new Set(Array.isArray(config.noLazyAuto) ? config.noLazyAuto : []),
         [config.noLazyAuto],
       )
-      // 后端 /state 返回的已知不兼容名单（含原因），按包名索引
-      const knownIncompatibleOf = useCallback(
-        (pkgName) => (knownIncompatible ?? []).find((x) => x.name === pkgName) ?? null,
-        [knownIncompatible],
-      )
+      // 已知不兼容名单已并入宿主 explainIneligible，随 lazyEligibility 一起下发，
+      // 这里不再单独渲染（否则同一原因会显示两遍）。state 里仍保留该字段供排查。
       const setNoLazy = useCallback(
         async (pkgName, wantBlocked, manual = false) => {
           setBusy(pkgName)
@@ -441,6 +448,13 @@ window.__ModuleLoader__.load({
       const blockAndDismiss = useCallback(async () => {
         if (blockPrompt === null) return
         await setNoLazy(blockPrompt.package, true)
+        setBlockPrompt(null)
+      }, [blockPrompt, setNoLazy])
+
+      // 白名单挡住时反过来：移出白名单（用户明确想开，只是被自己以前的标记拦着）
+      const unblockAndDismiss = useCallback(async () => {
+        if (blockPrompt === null) return
+        await setNoLazy(blockPrompt.package, false)
         setBlockPrompt(null)
       }, [blockPrompt, setNoLazy])
       // 白名单手动添加：校验包名格式后直接沿用 setNoLazy
@@ -549,15 +563,10 @@ window.__ModuleLoader__.load({
               { style: S.pkgMeta },
               `${p.name} · v${p.version}` + (p.hasClient ? ' · 有界面' : '') + ' · ' + meta + srcTag,
             ),
-            // 已知不能懒加载的插件：说明原因，避免用户反复尝试
-            knownIncompatibleOf(p.name)
-              ? h(
-                  'div',
-                  { style: { ...S.pkgMeta, color: '#d97706' } },
-                  `⚠ ${knownIncompatibleOf(p.name).reason}`,
-                )
-              : null,
-            // 静态体检结论：宿主分析 bundle patch 得出的「为什么不能懒加载」
+            // 「不能懒加载」的统一说明。
+            // 这里只用 lazyEligibility —— 它已由宿主 explainIneligible 汇总了四类闸门
+            // （内置黑名单 / 手写名单 / 用户白名单 / 静态体检），文案与点击时的拒绝理由
+            // 完全一致。别再单独渲染 knownIncompatible，否则同一条原因会重复显示两遍。
             blockedByEligibility
               ? h(
                   'div',
@@ -748,7 +757,7 @@ window.__ModuleLoader__.load({
         error ? h('div', { style: S.error }, error) : null,
         toast ? h('div', { style: S.toast }, toast) : null,
 
-        // 「不能懒加载」体检查拒：说明原因 + 一键加入白名单，不打开开关
+        // 「不能懒加载」被拒：说明原因 + 按 source 给对应的操作按钮，开关不打开
         blockPrompt !== null
           ? h(
               'div',
@@ -759,16 +768,31 @@ window.__ModuleLoader__.load({
               h(
                 'div',
                 { style: S.blockActions },
-                h(
-                  'button',
-                  {
-                    type: 'button',
-                    style: S.btn,
-                    disabled: busy !== '',
-                    onClick: () => void blockAndDismiss(),
-                  },
-                  '加入白名单',
-                ),
+                // 静态体检拒绝 → 加入白名单；白名单挡住 → 移出白名单；硬约束 → 无操作
+                blockPrompt.action === 'block'
+                  ? h(
+                      'button',
+                      {
+                        type: 'button',
+                        style: S.btn,
+                        disabled: busy !== '',
+                        onClick: () => void blockAndDismiss(),
+                      },
+                      '加入白名单',
+                    )
+                  : null,
+                blockPrompt.action === 'unblock'
+                  ? h(
+                      'button',
+                      {
+                        type: 'button',
+                        style: S.btn,
+                        disabled: busy !== '',
+                        onClick: () => void unblockAndDismiss(),
+                      },
+                      '移出白名单并重试',
+                    )
+                  : null,
                 h(
                   'button',
                   {
@@ -779,7 +803,11 @@ window.__ModuleLoader__.load({
                   '知道了',
                 ),
                 h('span', { style: S.hint },
-                  '加入白名单后，该插件永远不会被设为懒加载（仍是开机正常加载）。'),
+                  blockPrompt.action === 'block'
+                    ? '加入白名单后，该插件永远不会被设为懒加载（仍是开机正常加载）。'
+                    : blockPrompt.action === 'unblock'
+                      ? '这是你自己在白名单里标记的，移出后即可开启懒加载。'
+                      : '这是插件的硬性限制，无法通过白名单绕过。'),
               ),
             )
           : null,

@@ -449,12 +449,81 @@ const UNMANAGEABLE_NAMES = new Set([
  * 懒加载会把插件的 apply() 推迟约 5 秒，而 DSH 桌面端的前端注入表是
  * **宿主启动时一次性收集**的。任何靠「apply 时注册注入行」把前端塞进页面的插件，
  * 一旦被延迟，注入就永远进不了表 —— Host 端明明 state=ACTIVE，界面却什么都没有。
+ *
+ * 这份名单补的是「静态分析看不出来的运行时问题」，与 analyzeLazyEligibility 并列。
  */
 const KNOWN_INCOMPATIBLE = [
   { name: 'dsh-whale-widget', reason: '靠 apply 时注册前端注入行，延后即无法进入宿主注入表，挂件不显示' },
   { name: 'dsh-mnemon', reason: 'bundle 用 !!js 表达式读主行 disabled 状态，禁用主行会让表达式求值崩溃' },
   { name: 'dshmarket', reason: '插件管理器本身，关掉就无法管理其他插件' },
 ]
+
+/**
+ * 统一回答「这个包为什么不能懒加载」—— 面板行内标注与点击开关时的提示
+ * **必须共用这一个函数**，否则会出现「面板上说一套、点下去说另一套」的割裂。
+ *
+ * 判定顺序（与 /toggle 的实际拦截顺序一致，保证解释的就是真正拦住它的那条）：
+ *   1. 内置黑名单（官方核心包 / 本插件自己 / dshmarket / dsh-mnemon）
+ *   2. KNOWN_INCOMPATIBLE（运行时问题，静态分析看不出来）
+ *   3. 用户白名单 noLazyPackages
+ *   4. analyzeLazyEligibility（静态体检：自省式 !!js / 多行 bundle / group 等）
+ *
+ * @returns {{ supported: boolean, reason: string|null, code: string|null, source?: string }}
+ *   source 标明是哪一类闸门拦下的，面板/日志可据此区分。
+ */
+function explainIneligible(profileDir, packageName, cfg) {
+  const blocklist = cfg?.noLazyPackages
+
+  // 1) 内置黑名单
+  if (UNMANAGEABLE_NAMES.has(packageName)) {
+    return {
+      supported: false,
+      source: 'builtin',
+      code: 'builtin-blocked',
+      reason: UNMANAGEABLE_PREFIXES.some((p) => packageName.startsWith(p))
+        ? `${packageName} 是 DSH 官方核心包，启动必需，不能懒加载`
+        : `${packageName} 是本插件自身或其管理依赖，禁用自己会导致无法管理，不能懒加载`,
+    }
+  }
+  // 官方包前缀
+  for (const prefix of UNMANAGEABLE_PREFIXES) {
+    if (packageName.startsWith(prefix)) {
+      return {
+        supported: false,
+        source: 'builtin',
+        code: 'builtin-prefix',
+        reason: `${packageName} 属于 DSH 官方核心包（${prefix}*），启动必需，不能懒加载`,
+      }
+    }
+  }
+
+  // 2) 手写名单：运行时坑，静态分析看不到
+  const known = KNOWN_INCOMPATIBLE.find((x) => x.name === packageName)
+  if (known !== undefined) {
+    return {
+      supported: false,
+      source: 'known-incompatible',
+      code: 'known-incompatible',
+      reason: `${packageName} 不能懒加载：${known.reason}`,
+    }
+  }
+
+  // 3) 用户白名单
+  if (Array.isArray(blocklist) && blocklist.includes(packageName)) {
+    return {
+      supported: false,
+      source: 'whitelist',
+      code: 'user-whitelist',
+      reason: `${packageName} 在你的白名单里，已标记为「不能懒加载」。要开启请先把它移出白名单。`,
+    }
+  }
+
+  // 4) 静态体检
+  const e = analyzeLazyEligibility(profileDir, packageName)
+  if (!e.supported) return { supported: false, source: 'static', code: e.code, reason: e.reason }
+
+  return { supported: true, reason: null, code: null }
+}
 
 /**
  * 判断某包能否参与懒加载。
@@ -1450,14 +1519,18 @@ function mountRoutes(ctx, profileDir, getRuntime) {
           const runtime = readRuntimeState(ctx, profileDir, installed.map((p) => p.name))
           for (const p of installed) {
             p.runtime = runtime[p.name] ?? null
-            // 顺带把「能不能懒加载」的静态体检结果带出去：
-            // 面板据此提前把不支持的行置灰并显示原因，而不是等人点了开关才报错。
-            // 已在懒加载名单里的包跳过检测（它反正已经在用了）。
+            // 与 /toggle 共用 explainIneligible：面板行内标注 = 点击时的拒绝理由。
+            // 已在懒加载名单里的包跳过检测（它反正已经在用了，别去否定现状）。
             if (cfg.lazyPackages.includes(p.name)) {
-              p.lazyEligibility = { supported: true, reason: null, code: null }
+              p.lazyEligibility = { supported: true, reason: null, code: null, source: null }
             } else {
-              const e = analyzeLazyEligibility(profileDir, p.name)
-              p.lazyEligibility = { supported: e.supported, reason: e.reason, code: e.code }
+              const why = explainIneligible(profileDir, p.name, cfg)
+              p.lazyEligibility = {
+                supported: why.supported,
+                reason: why.reason,
+                code: why.code,
+                source: why.source ?? null,
+              }
             }
           }
 
@@ -1488,14 +1561,24 @@ function mountRoutes(ctx, profileDir, getRuntime) {
           if (pkg === '') return jsonResponse(res, 400, { ok: false, error: 'package required' })
 
           const cfg = readConfig(profileDir)
-          if (!isManageable(pkg, cfg.noLazyPackages)) {
-            const known = KNOWN_INCOMPATIBLE.find((x) => x.name === pkg)
-            return jsonResponse(res, 400, {
-              ok: false,
-              error: known
-                ? `该插件不能懒加载：${known.reason}`
-                : '该插件不可设为懒加载（官方核心包、管理必需，或在 noLazyPackages 白名单中）',
-            })
+          // 统一闸门：内置黑名单 → 手写名单 → 用户白名单 → 静态体检。
+          // 统一走 explainIneligible，与面板行内标注共用同一套判定与文案，
+          // 避免「面板说一套、点下去说另一套」。
+          if (wantLazy) {
+            const why = explainIneligible(profileDir, pkg, cfg)
+            if (!why.supported) {
+              return jsonResponse(res, 400, {
+                ok: false,
+                error: why.reason,
+                code: why.code,
+                source: why.source,
+                package: pkg,
+                // 只有静态体检拒绝时才建议「加入白名单」：那说明是插件本身的问题。
+                // 白名单命中时该做的是移出白名单；内置/名单命中时加白名单没有意义。
+                suggestBlock: why.source === 'static',
+                removeFromWhitelist: why.source === 'whitelist',
+              })
+            }
           }
 
           let bundles = getBundles(profileDir)
@@ -1505,23 +1588,7 @@ function mountRoutes(ctx, profileDir, getRuntime) {
           // 新方案：不改 bundles（保持插件市场认为「已启用」，设置页可编辑），
           // 而是在 cordis.patch.yml 里给对应行写 disabled: true
           if (wantLazy) {
-            // 开启前先体检：静态分析该插件的 bundle patch，判断外部禁用主行会不会
-            // 把它弄坏（自省式 !!js、多行 bundle、group 主行等）。
-            // 不通过就**直接拒绝打开**，不写任何配置 —— 避免「开了之后插件崩了/面板没了」
-            // 这种只能靠重启才能收拾的状态。前端据此提示「请加入白名单」。
-            const eligibility = analyzeLazyEligibility(profileDir, pkg)
-            if (!eligibility.supported) {
-              return jsonResponse(res, 400, {
-                ok: false,
-                error: eligibility.reason,
-                code: eligibility.code,
-                details: eligibility.details,
-                // 供面板显示「加入白名单」按钮的引导文案
-                suggestBlock: true,
-                package: pkg,
-              })
-            }
-
+            // 闸门已在上面统一过（含静态体检），这里不再重复检测。
             if (!inLazy) cfg.lazyPackages.push(pkg)
             // 记入历史名单：将来在市场关闭再开启时，靠它自动恢复懒加载
             if (!Array.isArray(cfg.everLazyPackages)) cfg.everLazyPackages = []
@@ -1749,18 +1816,27 @@ export function apply(ctx, config) {
   try {
     const incompatible = []
     for (const p of cfg.lazyPackages) {
-      const e = analyzeLazyEligibility(profileDir, p)
-      if (!e.supported) incompatible.push({ name: p, code: e.code, reason: e.reason })
+      // 与 /toggle、/state 共用 explainIneligible，三处判定永远一致。
+      // 注意只看「静态体检」这一类：内置黑名单/用户白名单命中的包本就不该出现在
+      // lazyPackages 里（前面已清理），而 KNOWN_INCOMPATIBLE 命中说明是运行时坑，
+      // 历史配置里可能还留着，也要一并清掉。
+      const why = explainIneligible(profileDir, p, cfg)
+      if (!why.supported && why.source !== 'whitelist') {
+        incompatible.push({ name: p, code: why.code, reason: why.reason, source: why.source })
+      }
     }
     if (incompatible.length > 0) {
       const drop = new Set(incompatible.map((x) => x.name))
       cfg.lazyPackages = cfg.lazyPackages.filter((p) => !drop.has(p))
-      // 记进白名单（auto）：既然体检明确不支持，就不该再被尝试
+      // 只有「插件本身不行」的才记进白名单（auto）；
+      // 内置黑名单/管理必需类不该占用户白名单的位置。
       const blockSet = new Set(cfg.noLazyPackages ?? [])
       const auto = new Set(Array.isArray(cfg.noLazyAuto) ? cfg.noLazyAuto : [])
       for (const x of incompatible) {
-        blockSet.add(x.name)
-        auto.add(x.name)
+        if (x.source === 'static' || x.source === 'known-incompatible') {
+          blockSet.add(x.name)
+          auto.add(x.name)
+        }
       }
       cfg.noLazyPackages = [...blockSet]
       cfg.noLazyAuto = [...auto]
