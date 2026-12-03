@@ -526,9 +526,15 @@ window.__ModuleLoader__.load({
         // 用户不用点一下才知道不支持。已在懒加载名单里的行不拦（它已经在用）。
         const elig = p.lazyEligibility ?? null
         const blockedByEligibility = !isLazy && elig !== null && elig.supported === false
-        // 内置包（官方核心包 / 本插件 / dshmarket / dsh-mnemon）：列出但不许操作。
-        // 列出来是为了让人看到"它在、为什么不能动"，而不是整行消失让人以为没装。
+        // 内置包（本插件 / dshmarket / dsh-mnemon）：能列出来但不许操作。
+        // 列出来是为了让人看到「它在、为什么不能动」，而不是整行消失让人以为没装。
+        // 内置包的三种呈现由宿主 builtinMode 决定（@deepseek-ai/* 已不下发）：
+        //   'no-switch' 不给开关；'locked-on' 开关显示成「开」但点不动。
         const isBuiltin = p.builtin === true
+        const builtinMode = p.builtinMode ?? null
+        const hideSwitch = isBuiltin && builtinMode === 'no-switch'
+        // 白色「开」的外观：代表「正常加载、不参与懒加载」
+        const lockedOn = isBuiltin && builtinMode === 'locked-on'
         // 白名单来源标注：按钮加的项卸载后自动消失，手动输入的项永久保留
         let srcTag = ''
         if (isNoLazyTab && noLazySet.has(p.name)) {
@@ -616,10 +622,28 @@ window.__ModuleLoader__.load({
                   '禁止懒加载',
                 ),
           // 懒加载开关：白名单页签下的插件本来就不能懒加载，不显示开关；
-          // 内置包也不显示 —— 它永远不能懒加载，给个灰开关没有意义。
-          isNoLazyTab || isBuiltin
+          // 内置包按 builtinMode 决定：'no-switch' 不显示，'locked-on' 显示成「开」但点不动。
+          isNoLazyTab || hideSwitch
             ? null
-            : h(
+            : lockedOn
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    // 外观与普通插件「开」一致（用户要求），只是关不掉
+                    disabled: true,
+                    style: {
+                      ...S.switch,
+                      background: '#4d6bfe',
+                      cursor: 'not-allowed',
+                    },
+                    title: elig?.reason ?? '内置包，已锁定为正常加载',
+                  },
+                  h('span', {
+                    style: { ...S.knob, transform: 'translateX(18px)' },
+                  }),
+                )
+              : h(
                 'button',
                 {
                   type: 'button',

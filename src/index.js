@@ -618,10 +618,32 @@ function listInstalledPlugins(profileDir, userBlocklist) {
 
   const blockedSet = new Set(Array.isArray(userBlocklist) ? userBlocklist : [])
 
+  /**
+   * 内置包在面板上的呈现方式：
+   *   null         普通插件，开关可正常切换
+   *   'no-switch'  列出来给人看，但不给开关（本插件自己 / 插件管理器 ——
+   *                开关它们没有任何意义，一个关了就没人管、一个关了就没插件列表）
+   *   'locked-on'  开关显示成「开」且点不动（dsh-mnemon：正常加载、不可延迟；
+   *                用户要求外观和普通插件一致，只是关不掉）
+   * 返回 undefined 表示整行不展示（@deepseek-ai/* 官方核心包）。
+   */
+  const builtinModeOf = (name) => {
+    if (UNMANAGEABLE_PREFIXES.some((p) => name.startsWith(p))) return undefined
+    if (name === 'dsh-lazy-mount' || name === '@local/dsh-lazy-mount' || name === 'dshmarket') {
+      return 'no-switch'
+    }
+    if (name === 'dsh-mnemon') return 'locked-on'
+    return null
+  }
+
   for (const name of bundles) {
-    // 全部列出（含内置包）；能不能懒加载由 explainIneligible 统一判定。
+    // 官方核心包（@deepseek-ai/*）按用户要求不展示：它们永远不能动，
+    // 摆一堆 v? 的行只会把真正的插件挤下去。
+    const builtinMode = builtinModeOf(name)
+    if (builtinMode === undefined) continue
+
     const blocked = blockedSet.has(name)
-    const builtin = !isManageable(name, null)
+    const builtin = builtinMode !== null
     const dir = join(nm, name)
     const pj = join(dir, 'package.json')
     if (!existsSync(pj)) {
@@ -636,6 +658,7 @@ function listInstalledPlugins(profileDir, userBlocklist) {
         missing: true,
         blocked,
         builtin,
+        builtinMode,
       })
       continue
     }
@@ -645,7 +668,7 @@ function listInstalledPlugins(profileDir, userBlocklist) {
     } catch {
       out.push({
         name, version: '?', displayName: name, description: '',
-        iconUrl: undefined, hasBundle: false, hasClient: false, blocked, builtin,
+        iconUrl: undefined, hasBundle: false, hasClient: false, blocked, builtin, builtinMode,
       })
       continue
     }
@@ -660,6 +683,7 @@ function listInstalledPlugins(profileDir, userBlocklist) {
       hasClient: pkg?.dsh?.client !== undefined,
       blocked,
       builtin,
+      builtinMode,
     })
   }
   return out
