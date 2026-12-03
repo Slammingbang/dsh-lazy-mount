@@ -474,15 +474,19 @@ const KNOWN_INCOMPATIBLE = [
 function explainIneligible(profileDir, packageName, cfg) {
   const blocklist = cfg?.noLazyPackages
 
-  // 1) 内置黑名单
+  // 1) 内置黑名单：每个包的理由不一样，逐个说清楚，别用一句笼统的套话。
   if (UNMANAGEABLE_NAMES.has(packageName)) {
+    const REASONS = {
+      'dsh-lazy-mount': '本插件自己。禁用自己等于把懒加载管理器关掉，之后没有任何代码能再唤醒其它插件',
+      '@local/dsh-lazy-mount': '本插件自己。禁用自己等于把懒加载管理器关掉，之后没有任何代码能再唤醒其它插件',
+      dshmarket: '插件管理器。禁用后设置页里的插件列表会失效，没法再开关或卸载任何插件',
+      'dsh-mnemon': '它的 bundle 用 !!js 表达式读主行的 disabled 状态，外部禁用主行会让表达式求值崩溃',
+    }
     return {
       supported: false,
       source: 'builtin',
       code: 'builtin-blocked',
-      reason: UNMANAGEABLE_PREFIXES.some((p) => packageName.startsWith(p))
-        ? `${packageName} 是 DSH 官方核心包，启动必需，不能懒加载`
-        : `${packageName} 是本插件自身或其管理依赖，禁用自己会导致无法管理，不能懒加载`,
+      reason: `${packageName} 不能懒加载：${REASONS[packageName] ?? '属于管理必需的内置包'}。`,
     }
   }
   // 官方包前缀
@@ -492,7 +496,7 @@ function explainIneligible(profileDir, packageName, cfg) {
         supported: false,
         source: 'builtin',
         code: 'builtin-prefix',
-        reason: `${packageName} 属于 DSH 官方核心包（${prefix}*），启动必需，不能懒加载`,
+        reason: `${packageName} 是 DSH 官方核心包（${prefix}*），宿主启动必需，延后加载会让整个界面起不来。`,
       }
     }
   }
@@ -602,6 +606,10 @@ function readPluginMeta(dir, name, pkg) {
  *   `blocked: true` 返回 —— 白名单页签要用它显示版本号/图标/描述，
  *   否则白名单里的插件在看板上只能显示成 `v?` 的空壳。
  *   「不要显示在插件页签」由调用方按 blocked 过滤，职责分清楚。
+ *
+ * 内置不可管理的包（`@deepseek-ai/*`、本插件、dshmarket、dsh-mnemon）也会带上
+ * `builtin: true` 返回 —— 面板要能看到它们并显示「为什么不能懒加载」，
+ * 而不是整行凭空消失让人以为漏装了。开关由 `lazyEligibility` 置灰。
  */
 function listInstalledPlugins(profileDir, userBlocklist) {
   const bundles = getBundles(profileDir)
@@ -611,10 +619,9 @@ function listInstalledPlugins(profileDir, userBlocklist) {
   const blockedSet = new Set(Array.isArray(userBlocklist) ? userBlocklist : [])
 
   for (const name of bundles) {
-    // 只排除「永久不可管理」的（官方包 / 本插件 / dshmarket / dsh-mnemon）。
-    // 白名单命中的不再排除：打上 blocked 标记返回，供白名单页签显示真实元信息。
-    if (!isManageable(name, null)) continue
+    // 全部列出（含内置包）；能不能懒加载由 explainIneligible 统一判定。
     const blocked = blockedSet.has(name)
+    const builtin = !isManageable(name, null)
     const dir = join(nm, name)
     const pj = join(dir, 'package.json')
     if (!existsSync(pj)) {
@@ -628,6 +635,7 @@ function listInstalledPlugins(profileDir, userBlocklist) {
         hasClient: false,
         missing: true,
         blocked,
+        builtin,
       })
       continue
     }
@@ -637,7 +645,7 @@ function listInstalledPlugins(profileDir, userBlocklist) {
     } catch {
       out.push({
         name, version: '?', displayName: name, description: '',
-        iconUrl: undefined, hasBundle: false, hasClient: false, blocked,
+        iconUrl: undefined, hasBundle: false, hasClient: false, blocked, builtin,
       })
       continue
     }
@@ -651,6 +659,7 @@ function listInstalledPlugins(profileDir, userBlocklist) {
       hasBundle: pkg?.dsh?.bundle !== undefined,
       hasClient: pkg?.dsh?.client !== undefined,
       blocked,
+      builtin,
     })
   }
   return out
@@ -1521,17 +1530,25 @@ function mountRoutes(ctx, profileDir, getRuntime) {
           // 只列出 bundles 里的插件：市场上的开启状态是唯一入口。
           // 市场已关闭的插件不显示、也不接管（见 apply() 里的 R1 逻辑）。
           const installed = listInstalledPlugins(profileDir, cfg.noLazyPackages)
-          // 稳定排序：用 config.order 记住首次出现顺序，新插件追加到末尾
+          // 稳定排序：用 config.order 记住首次出现顺序，新插件追加到末尾。
+          // 内置包（官方 / 本插件 / dshmarket / dsh-mnemon）不写进 order ——
+          // 它们的顺序无所谓，也没必要把配置文件撑大；排序时统一排到最后。
+          const sortable = installed.filter((x) => x.builtin !== true)
           const order = Array.isArray(cfg.order) ? cfg.order : []
           const known = new Set(order)
-          const newOnes = installed.map((x) => x.name).filter((n) => !known.has(n))
-          const nextOrder = [...order.filter((n) => installed.some((x) => x.name === n)), ...newOnes]
+          const newOnes = sortable.map((x) => x.name).filter((n) => !known.has(n))
+          const nextOrder = [...order.filter((n) => sortable.some((x) => x.name === n)), ...newOnes]
           if (nextOrder.length !== order.length || nextOrder.some((n, i) => n !== order[i])) {
             cfg.order = nextOrder
             writeConfig(profileDir, cfg)
           }
           const rank = new Map(nextOrder.map((n, i) => [n, i]))
-          installed.sort((a, b) => (rank.get(a.name) ?? 1e9) - (rank.get(b.name) ?? 1e9))
+          installed.sort((a, b) => {
+            // 内置包沉底，其余按 order
+            const ai = a.builtin === true ? 1e9 : (rank.get(a.name) ?? 1e9)
+            const bi = b.builtin === true ? 1e9 : (rank.get(b.name) ?? 1e9)
+            return ai - bi
+          })
 
           // 真实运行状态（懒加载仅存在于 patch 的 disabled 表达式里，不能从 bundles 推）
           const runtime = readRuntimeState(ctx, profileDir, installed.map((p) => p.name))

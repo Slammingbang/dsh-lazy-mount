@@ -526,11 +526,15 @@ window.__ModuleLoader__.load({
         // 用户不用点一下才知道不支持。已在懒加载名单里的行不拦（它已经在用）。
         const elig = p.lazyEligibility ?? null
         const blockedByEligibility = !isLazy && elig !== null && elig.supported === false
+        // 内置包（官方核心包 / 本插件 / dshmarket / dsh-mnemon）：列出但不许操作。
+        // 列出来是为了让人看到"它在、为什么不能动"，而不是整行消失让人以为没装。
+        const isBuiltin = p.builtin === true
         // 白名单来源标注：按钮加的项卸载后自动消失，手动输入的项永久保留
         let srcTag = ''
         if (isNoLazyTab && noLazySet.has(p.name)) {
           srcTag = noLazyAutoSet.has(p.name) ? ' · 自动（卸载后消失）' : ' · 手动（永久保留）'
         }
+        if (isBuiltin) srcTag += ' · 内置'
 
         const initial = String(p.displayName || p.name).replace(/^@/, '').charAt(0).toUpperCase()
 
@@ -584,32 +588,36 @@ window.__ModuleLoader__.load({
                 )
               : null,
           ),
-          // 白名单按钮：把「此插件不能懒加载」的结论写进 config.noLazyPackages
-          noLazySet.has(p.name)
-            ? h(
-                'button',
-                {
-                  type: 'button',
-                  disabled: isBusy,
-                  style: S.iconBtn,
-                  title: '已在白名单中，点击解除（解除后仍不可懒加载则说明是内置限制）',
-                  onClick: () => void setNoLazy(p.name, false),
-                },
-                isNoLazyTab ? '解除' : '白名单中',
-              )
-            : h(
-                'button',
-                {
-                  type: 'button',
-                  disabled: isBusy,
-                  style: S.iconBtn,
-                  title: '标记为「不能懒加载」，写进 config.noLazyPackages，以后不再被设为懒加载',
-                  onClick: () => void setNoLazy(p.name, true),
-                },
-                '禁止懒加载',
-              ),
-          // 懒加载开关：白名单页签下的插件本来就不能懒加载，不显示开关
-          isNoLazyTab
+          // 白名单按钮：内置包不显示 —— 它本来就不可能被设为懒加载，
+          // 让人"禁止"一个永远开不了的东西只会造成误解。
+          isBuiltin
+            ? null
+            : noLazySet.has(p.name)
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    disabled: isBusy,
+                    style: S.iconBtn,
+                    title: '已在白名单中，点击解除（解除后仍不可懒加载则说明是内置限制）',
+                    onClick: () => void setNoLazy(p.name, false),
+                  },
+                  isNoLazyTab ? '解除' : '白名单中',
+                )
+              : h(
+                  'button',
+                  {
+                    type: 'button',
+                    disabled: isBusy,
+                    style: S.iconBtn,
+                    title: '标记为「不能懒加载」，写进 config.noLazyPackages，以后不再被设为懒加载',
+                    onClick: () => void setNoLazy(p.name, true),
+                  },
+                  '禁止懒加载',
+                ),
+          // 懒加载开关：白名单页签下的插件本来就不能懒加载，不显示开关；
+          // 内置包也不显示 —— 它永远不能懒加载，给个灰开关没有意义。
+          isNoLazyTab || isBuiltin
             ? null
             : h(
                 'button',

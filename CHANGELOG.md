@@ -62,6 +62,23 @@
   **不查 `KNOWN_INCOMPATIBLE`** —— 所以 `dsh-whale-widget` 只是面板上显示一条警告，
   真点开关是能打开的。现在闸门统一走 `explainIneligible()`，这类插件会被真正拒绝。
 
+- **内置包在面板里完全消失**。`listInstalledPlugins()` 用 `isManageable` 过滤，
+  于是 `dsh-lazy-mount`（本插件自己）、`dshmarket`、`dsh-mnemon` 以及
+  `@deepseek-ai/*` 官方包连列表都进不去 —— 用户看不见它们，也看不到「为什么不能动」。
+
+  现在它们会带上 `builtin: true` 一起返回，显示在「插件」页签里（沉底排序），
+  行内标注「内置」、给出各自的原因、**不显示开关和白名单按钮**（永远开不了，
+  给个灰开关只会造成误解）。理由按包分别说明，不再是一句笼统的套话：
+
+  | 包 | 理由 |
+  |---|---|
+  | `dsh-lazy-mount` | 禁用自己等于把懒加载管理器关掉，之后没有任何代码能再唤醒其它插件 |
+  | `dshmarket` | 插件管理器，禁用后设置页里的插件列表会失效，没法再开关或卸载任何插件 |
+  | `dsh-mnemon` | bundle 用 `!!js` 读主行 disabled 状态，外部禁用会让表达式求值崩溃 |
+  | `@deepseek-ai/*` | 官方核心包，宿主启动必需，延后加载会让整个界面起不来 |
+
+  内置包不写入 `config.order`（顺序无意义，也没必要撑大配置文件）。
+
 - **多行 bundle 的行数统计错误**。`parseInsertRows` 原来把 `config:` 块内嵌的
   `- id:`（agent preset 的 `persona` / `tool-*` / `compaction-*` 子行）也算成 insert 行，
   于是 `dsh-aurabot-qq` 顶层实际只有 **7 行**，却报成「插入了 64 行」。结论（拒绝）没错，
