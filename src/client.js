@@ -592,19 +592,20 @@ window.__ModuleLoader__.load({
             // （内置黑名单 / 手写名单 / 用户白名单 / 静态体检），文案与点击时的拒绝理由
             // 完全一致。别再单独渲染 knownIncompatible，否则同一条原因会重复显示两遍。
             //
-            // 配色分两档：
-            //   内置包 / 用户白名单  → 普通灰字。这是**正常状态**（它们本来就不该被懒加载，
-            //                         或者用户自己标记过），用橙色感叹号只会制造无谓的紧张感。
-            //   静态体检 / 手写名单  → 橙色警告。这才是「这个插件有问题」的客观提示。
+            // 配色由宿主的 severity 决定，面板不再按 source 猜：
+            //   info → 普通灰字（正常状态：管理器自身、用户白名单、官方包）
+            //   warn → 橙色警告（真问题：多行 bundle / 自省式 !!js / 运行时坑）
+            // 注意：S.pkgMeta 自带 opacity 0.42，橙色叠上去会被冲淡成灰褐色，
+            // 看上去"根本不是警告色"，所以 warn 档必须把 opacity 顶回 1。
             blockedByEligibility
               ? h(
                   'div',
-                  elig.source === 'builtin' || elig.source === 'whitelist'
-                    ? { ...S.pkgMeta, opacity: 0.5 }
-                    : { ...S.pkgMeta, color: '#d97706' },
-                  elig.source === 'builtin' || elig.source === 'whitelist'
-                    ? elig.reason
-                    : `⚠ 不支持懒加载：${elig.reason}`,
+                  elig.severity === 'warn'
+                    ? { ...S.pkgMeta, opacity: 1, color: '#d97706' }
+                    : { ...S.pkgMeta, opacity: 0.5 },
+                  elig.severity === 'warn'
+                    ? `⚠ 不支持懒加载：${elig.reason}`
+                    : elig.reason,
                 )
               : null,
           ),

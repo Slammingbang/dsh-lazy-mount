@@ -471,22 +471,29 @@ const KNOWN_INCOMPATIBLE = [
  * @returns {{ supported: boolean, reason: string|null, code: string|null, source?: string }}
  *   source 标明是哪一类闸门拦下的，面板/日志可据此区分。
  */
-function explainIneligible(profileDir, packageName, cfg) {
+export function explainIneligible(profileDir, packageName, cfg) {
   const blocklist = cfg?.noLazyPackages
 
   // 1) 内置黑名单：每个包的理由不一样，逐个说清楚，别用一句笼统的套话。
+  //
+  // severity 决定面板用哪种视觉：'info' = 正常状态（灰字），'warn' = 真有问题（橙色）。
+  // 「管理器自身」属于正常状态 —— 它本来就该常驻，不是缺陷；
+  // 而 dsh-mnemon 是**技术缺陷**（表达式会崩），必须按警告处理，不能因为它在
+  // 内置名单里就被一起降级成灰字。
   if (UNMANAGEABLE_NAMES.has(packageName)) {
     const REASONS = {
-      'dsh-lazy-mount': '本插件自己。禁用自己等于把懒加载管理器关掉，之后没有任何代码能再唤醒其它插件',
-      '@local/dsh-lazy-mount': '本插件自己。禁用自己等于把懒加载管理器关掉，之后没有任何代码能再唤醒其它插件',
-      dshmarket: '插件管理器。禁用后设置页里的插件列表会失效，没法再开关或卸载任何插件',
-      'dsh-mnemon': '它的 bundle 用 !!js 表达式读主行的 disabled 状态，外部禁用主行会让表达式求值崩溃',
+      'dsh-lazy-mount': ['本插件自己。禁用自己等于把懒加载管理器关掉，之后没有任何代码能再唤醒其它插件', 'info'],
+      '@local/dsh-lazy-mount': ['本插件自己。禁用自己等于把懒加载管理器关掉，之后没有任何代码能再唤醒其它插件', 'info'],
+      dshmarket: ['插件管理器。禁用后设置页里的插件列表会失效，没法再开关或卸载任何插件', 'info'],
+      'dsh-mnemon': ['它的 bundle 用 !!js 表达式读主行的 disabled 状态，外部禁用主行会让表达式求值崩溃', 'warn'],
     }
+    const [why, severity] = REASONS[packageName] ?? ['属于管理必需的内置包', 'info']
     return {
       supported: false,
       source: 'builtin',
       code: 'builtin-blocked',
-      reason: `${packageName} 不能懒加载：${REASONS[packageName] ?? '属于管理必需的内置包'}。`,
+      severity,
+      reason: `${packageName} 不能懒加载：${why}。`,
     }
   }
   // 官方包前缀
@@ -496,6 +503,8 @@ function explainIneligible(profileDir, packageName, cfg) {
         supported: false,
         source: 'builtin',
         code: 'builtin-prefix',
+        // 官方核心包不展示，这条实际到不了面板；按 info 处理即可
+        severity: 'info',
         reason: `${packageName} 是 DSH 官方核心包（${prefix}*），宿主启动必需，延后加载会让整个界面起不来。`,
       }
     }
@@ -508,6 +517,7 @@ function explainIneligible(profileDir, packageName, cfg) {
       supported: false,
       source: 'known-incompatible',
       code: 'known-incompatible',
+      severity: 'warn',
       reason: `${packageName} 不能懒加载：${known.reason}`,
     }
   }
@@ -518,15 +528,19 @@ function explainIneligible(profileDir, packageName, cfg) {
       supported: false,
       source: 'whitelist',
       code: 'user-whitelist',
+      // 用户自己标记的，属于正常状态
+      severity: 'info',
       reason: `${packageName} 在你的白名单里，已标记为「不能懒加载」。要开启请先把它移出白名单。`,
     }
   }
 
   // 4) 静态体检
   const e = analyzeLazyEligibility(profileDir, packageName)
-  if (!e.supported) return { supported: false, source: 'static', code: e.code, reason: e.reason }
+  if (!e.supported) {
+    return { supported: false, source: 'static', code: e.code, severity: 'warn', reason: e.reason }
+  }
 
-  return { supported: true, reason: null, code: null }
+  return { supported: true, reason: null, code: null, severity: null }
 }
 
 /**
@@ -1626,7 +1640,7 @@ function mountRoutes(ctx, profileDir, getRuntime) {
             // 白名单里的包**照常检测**：白名单页签也要显示「为什么它不能懒加载」，
             // 这样用户才知道自己当初为什么把它加进来、要不要解除。
             if (cfg.lazyPackages.includes(p.name)) {
-              p.lazyEligibility = { supported: true, reason: null, code: null, source: null }
+              p.lazyEligibility = { supported: true, reason: null, code: null, source: null, severity: null }
             } else {
               const why = explainIneligible(profileDir, p.name, cfg)
               p.lazyEligibility = {
@@ -1634,6 +1648,9 @@ function mountRoutes(ctx, profileDir, getRuntime) {
                 reason: why.reason,
                 code: why.code,
                 source: why.source ?? null,
+                // severity 由宿主判定（info=正常状态灰字 / warn=真问题橙警告），
+                // 面板不再按 source 猜颜色，避免「内置包一律灰字」把 mnemon 的技术缺陷也冲淡。
+                severity: why.severity ?? null,
               }
             }
           }

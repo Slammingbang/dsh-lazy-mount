@@ -235,5 +235,39 @@ const tryEnable = (name) => request(capture.handler, 'POST', '/api/dsh-lazy-moun
   check('不给 suggestBlock', click.json?.suggestBlock !== true)
 }
 
+// --- 场景6：severity 决定配色，不能把技术缺陷降级成灰字 ---
+// 真实回归：面板曾经按 source 判断配色，于是「内置包一律灰字」把 dsh-mnemon 的
+// 技术缺陷（表达式求值崩溃）也冲淡成灰字。现在 severity 由宿主给：
+//   info = 正常状态（管理器自身 / 用户白名单 / 官方包）→ 灰字
+//   warn = 真问题（静态体检 / 手写名单 / mnemon）    → 橙色警告
+{
+  console.log('\n场景6 severity 分档正确')
+  const noLazyCfg = { noLazyPackages: ['pkg-whitelisted', 'dsh-lazy-mount', 'dshmarket'] }
+  const cases = [
+    // [包名, 期望 source, 期望 severity]
+    ['pkg-multi', 'static', 'warn'],
+    ['dsh-whale-widget', 'known-incompatible', 'warn'],
+    ['pkg-whitelisted', 'whitelist', 'info'],
+    ['dsh-lazy-mount', 'builtin', 'info'],
+    ['dshmarket', 'builtin', 'info'],
+    // 关键：同样是 builtin，dsh-mnemon 是技术缺陷，必须是 warn
+    ['dsh-mnemon', 'builtin', 'warn'],
+  ]
+  for (const [name, wantSource, wantSeverity] of cases) {
+    const why = mod.explainIneligible(dir, name, noLazyCfg)
+    console.log(`    ${name.padEnd(22)} source=${String(why.source).padEnd(18)} severity=${why.severity}`)
+    check(`${name} source=${wantSource}`, why.source === wantSource, why.source)
+    check(`${name} severity=${wantSeverity}`, why.severity === wantSeverity, why.severity)
+  }
+}
+
+// --- 场景7：可懒加载的包 severity 为 null（不该有配色）---
+{
+  console.log('\n场景7 可懒加载的包无 severity')
+  const why = mod.explainIneligible(dir, 'pkg-fine', { noLazyPackages: [] })
+  check('supported = true', why.supported === true, String(why.supported))
+  check('severity = null', why.severity === null, String(why.severity))
+}
+
 console.log(`\n结果：${pass} 通过 / ${fail} 失败`)
 process.exitCode = fail === 0 ? 0 : 1
