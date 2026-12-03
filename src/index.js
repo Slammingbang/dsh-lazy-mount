@@ -620,11 +620,10 @@ function listInstalledPlugins(profileDir, userBlocklist) {
 
   /**
    * 内置包在面板上的呈现方式：
-   *   null         普通插件，开关可正常切换
-   *   'no-switch'  列出来给人看，但不给开关（本插件自己 / 插件管理器 ——
-   *                开关它们没有任何意义，一个关了就没人管、一个关了就没插件列表）
-   *   'locked-on'  开关显示成「开」且点不动（dsh-mnemon：正常加载、不可延迟；
-   *                用户要求外观和普通插件一致，只是关不掉）
+   *   null          普通插件，开关可正常切换
+   *   'no-switch'   列出来给人看，但不给开关（本插件自己 / 插件管理器 ——
+   *                 开关它们没有任何意义，一个关了就没人管、一个关了就没插件列表）
+   *   'locked-off'  开关显示成「关」且点不动（dsh-mnemon：正常加载、不可延迟）
    * 返回 undefined 表示整行不展示（@deepseek-ai/* 官方核心包）。
    */
   const builtinModeOf = (name) => {
@@ -632,7 +631,7 @@ function listInstalledPlugins(profileDir, userBlocklist) {
     if (name === 'dsh-lazy-mount' || name === '@local/dsh-lazy-mount' || name === 'dshmarket') {
       return 'no-switch'
     }
-    if (name === 'dsh-mnemon') return 'locked-on'
+    if (name === 'dsh-mnemon') return 'locked-off'
     return null
   }
 

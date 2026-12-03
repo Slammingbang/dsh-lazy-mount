@@ -4,9 +4,12 @@
 //   - @deepseek-ai/* 官方核心包      → 完全不展示（它们永远不能动，占位置）
 //   - dsh-lazy-mount（本插件自己）    → 展示，但不给开关
 //   - dshmarket（插件管理器）         → 展示，但不给开关
-//   - dsh-mnemon                     → 展示，开关显示成「开」但点不动（locked-on）
+//   - dsh-mnemon                     → 展示，开关显示成「关」但点不动（locked-off）
 //
-// 宿主用 builtinMode 表达：'no-switch' | 'locked-on' | null；
+// 开关的语义是「是否参与懒加载」。dsh-mnemon 不参与懒加载，所以它必须是「关」的，
+// 只是这个关被锁死（插件硬性不支持），点不动。
+//
+// 宿主用 builtinMode 表达：'no-switch' | 'locked-off' | null；
 // 官方包直接不下发（installed 里查不到）。
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
@@ -151,15 +154,18 @@ const byName = Object.fromEntries((st.json.installed ?? []).map((p) => [p.name, 
   }
 }
 
-// --- 场景3：dsh-mnemon → locked-on ---
+// --- 场景3：dsh-mnemon → locked-off ---
 {
-  console.log('\n场景3 dsh-mnemon：开关显示为「开」但点不动')
+  console.log('\n场景3 dsh-mnemon：开关显示为「关」但点不动')
   const p = byName['dsh-mnemon']
   console.log(`    builtinMode=${p?.builtinMode}  version=${p?.version}`)
   check('出现在列表里', p !== undefined)
   check('builtin=true', p?.builtin === true)
-  check('builtinMode = locked-on', p?.builtinMode === 'locked-on', p?.builtinMode)
+  check('builtinMode = locked-off', p?.builtinMode === 'locked-off', p?.builtinMode)
   check('带拒绝原因（供 title 显示）', typeof p?.lazyEligibility?.reason === 'string' && p.lazyEligibility.reason !== '', JSON.stringify(p?.lazyEligibility))
+  // 语义正确性：它没被懒加载，所以不在 lazyPackages 里 —— 开关就该是「关」
+  const lazy = (st.json.config.lazyPackages ?? [])
+  check('不在 lazyPackages 里（所以开关是关的）', !lazy.includes('dsh-mnemon'), JSON.stringify(lazy))
 }
 
 // --- 场景4：普通插件 builtinMode 为 null，可正常切换 ---
