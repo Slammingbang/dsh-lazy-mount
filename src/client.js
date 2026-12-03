@@ -16,6 +16,31 @@ window.__ModuleLoader__.load({
 
     const API = '/api/dsh-lazy-mount'
 
+    // —— 警告样式表 ——
+    // 内联 style 在本机主题下改不动文字颜色（设了 color / WebkitTextFillColor 仍是白色），
+    // 说明有更强的规则在起作用。这里直接注入一段样式表，用 !important 压过一切：
+    // !important 的样式表规则优先级高于不带 !important 的内联样式，也不受主题变量影响。
+    // 只注入一次（按 id 去重），组件重复挂载不会堆叠。
+    const WARN_STYLE_ID = 'dsh-lazy-mount-warn-style'
+    if (typeof document !== 'undefined' && document.getElementById(WARN_STYLE_ID) === null) {
+      const styleEl = document.createElement('style')
+      styleEl.id = WARN_STYLE_ID
+      styleEl.textContent = [
+        '.dlm-warn{',
+        '  background:#d97706 !important;',
+        '  color:#1c1917 !important;',
+        '  -webkit-text-fill-color:#1c1917 !important;',
+        '  font-weight:600 !important;',
+        '  padding:4px 8px !important;',
+        '  border-radius:4px !important;',
+        '  margin-top:6px !important;',
+        '  opacity:1 !important;',
+        '  border-left:3px solid #b45309 !important;',
+        '}',
+      ].join('\n')
+      document.head.appendChild(styleEl)
+    }
+
     async function apiGet(path) {
       const res = await fetch(API + path, { headers: { accept: 'application/json' } })
       if (!res.ok) throw new Error('HTTP ' + res.status)
@@ -530,6 +555,10 @@ window.__ModuleLoader__.load({
         // 用户不用点一下才知道不支持。已在懒加载名单里的行不拦（它已经在用）。
         const elig = p.lazyEligibility ?? null
         const blockedByEligibility = !isLazy && elig !== null && elig.supported === false
+        // 是否按「警告」呈现：**默认是**，只有宿主明确说 info 才降级成灰字。
+        // 这样即使 payload 里没有 severity 字段（宿主旧代码），也仍然显示橙色警告，
+        // 不会静默退回主题默认的白色。
+        const isWarn = elig !== null && elig.severity !== 'info'
         // 内置包（本插件 / dshmarket / dsh-mnemon）：能列出来但不许操作。
         // 列出来是为了让人看到「它在、为什么不能动」，而不是整行消失让人以为没装。
         // 内置包的三种呈现由宿主 builtinMode 决定（@deepseek-ai/* 已不下发）：
@@ -603,22 +632,15 @@ window.__ModuleLoader__.load({
             blockedByEligibility
               ? h(
                   'div',
-                  elig.severity === 'warn'
+                  isWarn
                     ? {
-                        ...S.pkgMeta,
-                        opacity: 1,
-                        // 实心橙底 + 深色字：完全不依赖「文字颜色能不能被主题覆盖」这件事。
-                        // 只要样式生效，就一定是一块橙色的警示条。
-                        background: '#d97706',
-                        color: '#1c1917',
-                        WebkitTextFillColor: '#1c1917',
-                        fontWeight: 600,
-                        padding: '4px 8px',
-                        borderRadius: 4,
-                        marginTop: 6,
+                        // 真正生效的是这个 className 对应的样式表规则（带 !important）；
+                        // 这里的内联样式只作兜底。
+                        className: 'dlm-warn',
+                        style: { ...S.pkgMeta, opacity: 1, marginTop: 6 },
                       }
-                    : { ...S.pkgMeta, opacity: 0.5 },
-                  elig.severity === 'warn'
+                    : { style: { ...S.pkgMeta, opacity: 0.5 } },
+                  isWarn
                     ? `⚠ 不支持懒加载：${elig.reason}`
                     : elig.reason,
                 )
@@ -805,7 +827,7 @@ window.__ModuleLoader__.load({
           h(
             'span',
             { style: { fontSize: 11, fontWeight: 400, opacity: 0.45, marginLeft: 8 } },
-            'UI 1.5.2',
+            'UI 1.5.3',
           ),
         ),
 

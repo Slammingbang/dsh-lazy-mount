@@ -2,6 +2,52 @@
 
 本项目遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.5.3] — 2026-12-03
+
+### 修复
+
+- **内联样式改不动警告文字颜色，改用注入样式表 + `!important`**。前几版依次尝试过
+  调整 `opacity`、`color`、`WebkitTextFillColor`、浅橙背景、实心橙底，用户环境里
+  文字**始终是白色**；但 `opacity`、`fontSize` 这类属性明显生效，说明样式对象本身
+  是被应用的 —— 只可能是 `color` 一类属性被更高优先级的规则覆盖。
+
+  改法：**运行时向 `document.head` 注入一条样式表**，用 `!important` 定义 `.dlm-warn`：
+
+  ```css
+  .dlm-warn {
+    background:#d97706 !important;
+    color:#1c1917 !important;
+    -webkit-text-fill-color:#1c1917 !important;
+    font-weight:600 !important;
+    border-left:3px solid #b45309 !important;
+  }
+  ```
+
+  `!important` 的样式表规则优先于「不带 `!important` 的内联样式」，也不受主题变量
+  影响，能绕开任何主题级覆盖。警告行改用 `className: 'dlm-warn'`，内联样式仅作兜底。
+  样式表按固定 id 去重，组件重复挂载不会重复注入。
+
+- **判定改为「默认警告」**：`isWarn = severity !== 'info'`。即使 `/state` 里没有
+  `severity` 字段（宿主旧代码），也不再静默退回灰字/白字，而是按警告呈现。
+
+- 标题的客户端构建标记更新为 **`UI 1.5.3`**，用于确认渲染进程加载到了这一版。
+
+
+### 修复
+
+- **警告行改成实心橙底警示条，不再依赖文字颜色**。1.5.1 只调 `color` /
+  `WebkitTextFillColor`，但在用户环境里文字始终是白色。查证 app.asar 后确认
+  **不存在全局 `-webkit-text-fill-color` 覆盖规则**，说明「文字颜色被主题压住」
+  这个判断也不成立 —— 真因是**渲染进程仍在使用旧的 client 缓存**（宿主已是新版，
+  版本条显示 1.5.1，但那串数字来自宿主 package.json，不代表 client.js 已更新）。
+
+  改动：
+
+  - 警告行改为 **实心橙底 `#d97706` + 深色字**，只要样式对象生效就一定是一块橙色条，
+    与「文字颜色能否生效」无关；
+  - 标题右侧加 **客户端构建标记 `UI 1.5.2`** —— 这个标记只存在于 client.js 里，
+    看到它就说明渲染进程确实加载了新 UI；没看到则是 client 缓存问题。
+
 ## [1.5.2] — 2026-12-03
 
 ### 修复
