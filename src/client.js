@@ -480,24 +480,22 @@ window.__ModuleLoader__.load({
       // 之前直接从 installed 里 find，而白名单包早被宿主过滤掉了，
       // 于是白名单页签永远显示成 `v?` 的空壳。
       //
-      // 内置包不列进来：它们始终留在「插件」页签（见 mainRows），在这里再来一份
-      // 会两边重复，且同一条原因配两套按钮文案很容易看糊涂。
+      // 内置包（dsh-lazy-mount / dshmarket / dsh-mnemon）**列进来**：
+      // 它们默认就在白名单里，语义上属于「已被标记为不能懒加载」，放这里最顺。
       const noLazyRows = useMemo(() => {
         const list = []
         for (const name of noLazySet) {
           const hit = installed.find((p) => p.name === name)
-          if (hit?.builtin === true) continue
           list.push(hit ?? { name, version: '?', displayName: name, description: '', missing: true })
         }
         return list
       }, [noLazySet, installed])
 
-      // 「插件」页签：白名单里的插件不在这里出现（它们只在白名单页签维护）。
-      // 白名单是硬约束，留在插件列表里只会让人反复去点那个永远失败的开关。
-      // 但内置包例外：它们本来就不能懒加载，若因被加进白名单而在插件页签里消失，
-      // 会让人误以为插件没了。所以内置包始终留在插件页签。
+      // 「插件」页签：只放真正可操作的插件。
+      // 白名单里的（含内置包）都归白名单页签 —— 白名单是硬约束，
+      // 留在插件列表里只会让人反复去点那个永远失败的开关/按钮。
       const mainRows = useMemo(
-        () => installed.filter((p) => p.blocked !== true || p.builtin === true),
+        () => installed.filter((p) => p.blocked !== true),
         [installed],
       )
 
@@ -593,17 +591,30 @@ window.__ModuleLoader__.load({
             // 这里只用 lazyEligibility —— 它已由宿主 explainIneligible 汇总了四类闸门
             // （内置黑名单 / 手写名单 / 用户白名单 / 静态体检），文案与点击时的拒绝理由
             // 完全一致。别再单独渲染 knownIncompatible，否则同一条原因会重复显示两遍。
+            //
+            // 配色分两档：
+            //   内置包 / 用户白名单  → 普通灰字。这是**正常状态**（它们本来就不该被懒加载，
+            //                         或者用户自己标记过），用橙色感叹号只会制造无谓的紧张感。
+            //   静态体检 / 手写名单  → 橙色警告。这才是「这个插件有问题」的客观提示。
             blockedByEligibility
               ? h(
                   'div',
-                  { style: { ...S.pkgMeta, color: '#d97706' } },
-                  `⚠ 不支持懒加载：${elig.reason}`,
+                  elig.source === 'builtin' || elig.source === 'whitelist'
+                    ? { ...S.pkgMeta, opacity: 0.5 }
+                    : { ...S.pkgMeta, color: '#d97706' },
+                  elig.source === 'builtin' || elig.source === 'whitelist'
+                    ? elig.reason
+                    : `⚠ 不支持懒加载：${elig.reason}`,
                 )
               : null,
           ),
           // 白名单按钮：内置包同样显示。
           // 内置包本来就走不到懒加载那一步（闸门会拒），但把结论写进白名单
           // 仍然有价值：它会被归到「白名单」页签，语义上更明确，也方便统一管理。
+          //
+          // 内置包默认就在白名单里（宿主 ensureDefaultNoLazy 补的），
+          // 所以「解除」对它们没有实际意义 —— 解除后下次启动/刷新会被补回，
+          // 而且它们本来也无法懒加载。按钮照常给，但 title 说清楚这点。
           noLazySet.has(p.name)
             ? h(
                 'button',
@@ -611,7 +622,9 @@ window.__ModuleLoader__.load({
                   type: 'button',
                   disabled: isBusy,
                   style: S.iconBtn,
-                  title: '已在白名单中，点击解除（解除后仍不可懒加载则说明是内置限制）',
+                  title: isBuiltin
+                    ? '内置包默认就在白名单里；解除也不会改变它不能懒加载的事实（下次启动会被补回）'
+                    : '已在白名单中，点击解除（解除后仍不可懒加载则说明是内置限制）',
                   onClick: () => void setNoLazy(p.name, false),
                 },
                 isNoLazyTab ? '解除' : '白名单中',
