@@ -2,6 +2,43 @@
 
 本项目遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.5.0] — 2026-12-03
+
+### 新增
+
+- **打开开关前先体检，不支持就拒绝并提示加白名单**。此前只能靠手写的
+  `KNOWN_INCOMPATIBLE` 名单拦已知插件，新插件踩坑后才发现。现在每次开启都会
+  静态分析该插件的 bundle patch，判断「外部禁用主行」会不会把它弄坏：
+
+  | 拒绝原因（code） | 含义 |
+  |---|---|
+  | `self-inspecting-js` | bundle 用 `!!js` 读自身/祖先 disabled 状态（读 `loader.entries()`、`entry.evaluate()`、`options.disabled`、`__jsExpr`）。外部禁用主行会让表达式求值崩溃 —— `dsh-mnemon` 属此类 |
+  | `multi-row-bundle` | 一个 bundle 插入多行，我们只能禁主行，兄弟行照跑，形成「主行缺席、兄弟行照跑」的劈开状态 —— `dsh-aurabot-qq`（1 宿主行 + 6 preset 行）会丢侧栏面板 |
+  | `group-row` | 主行是 `group`，禁用会连带折叠整棵子树 |
+  | `row-already-disabled` | 主行本身已声明 `disabled`，懒加载没有意义 |
+  | `no-bundle-patch` | 没声明 `dsh.bundle.patch`，定位不到行 |
+  | `patch-unreadable` / `no-insert-row` / `package-unreadable` / `not-installed` | 文件层问题 |
+
+  拒绝时 `/toggle` 返回 **400**，带 `code`、`reason`、`suggestBlock: true`，且
+  **不写任何配置**（开关保持关闭）。面板弹出引导卡片，一键「加入白名单」。
+
+  注意：`process.platform === 'win32'` 这类平台判断的 `!!js` 是安全的，不会被误判成
+  自省式表达式（大量 bundle 用它二选一来挂工具行）。
+
+- **面板提前标示不支持**。`/state` 为每个插件附带 `lazyEligibility`
+  （`{ supported, reason, code }`），不支持的行开关直接置灰、行内显示原因，
+  不用点一下才知道。已处于懒加载中的行不拦，仍允许关闭。
+
+- **启动时清扫历史遗留的不合规项**。老版本放进去的多行/自省式插件（如
+  `dsh-aurabot-qq`）会在 `apply()` 被移出 `lazyPackages` 并自动记入白名单，
+  避免重启后仍然给它写 `disabled` 行而再次出故障。
+
+### 测试
+
+- 新增 `tests/verify-lazy-eligibility.mjs`（9 场景 33 断言）：普通插件放行、
+  平台判断不误杀、自省式拒绝、多行拒绝、group 拒绝、已 disabled 拒绝、
+  无 patch 拒绝、已开启可关闭、拒绝后加白名单。
+
 ## [1.4.0] — 2026-12-03
 
 ### 新增

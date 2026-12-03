@@ -29,7 +29,14 @@ window.__ModuleLoader__.load({
         body: JSON.stringify(body ?? {}),
       })
       const data = await res.json().catch(() => ({}))
-      if (!res.ok || data.ok === false) throw new Error(data.error ?? 'HTTP ' + res.status)
+      if (!res.ok || data.ok === false) {
+        // 把后端返回的结构体挂到 error 上：/toggle 拒绝时会带 code / suggestBlock /
+        // package，面板要据此显示「加入白名单」而不是只弹一行字。只保留 message 会丢信息。
+        const err = new Error(data.error ?? 'HTTP ' + res.status)
+        err.payload = data
+        err.status = res.status
+        throw err
+      }
       return data
     }
 
@@ -262,6 +269,19 @@ window.__ModuleLoader__.load({
         color: 'inherit',
         fontFamily: 'inherit',
       },
+      // —— 「不能懒加载」体检查拒后的引导卡片 ——
+      blockCard: {
+        border: '1px solid rgba(217,119,6,0.45)',
+        background: 'rgba(217,119,6,0.08)',
+        borderRadius: 6,
+        padding: '9px 11px',
+        marginBottom: 10,
+        fontSize: 12,
+        lineHeight: 1.6,
+      },
+      blockHead: { fontWeight: 600, color: '#d97706', marginBottom: 4 },
+      blockReason: { opacity: 0.85, marginBottom: 8, whiteSpace: 'pre-wrap' },
+      blockActions: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' },
       input: {
         flex: '1 1 auto',
         minWidth: 0,
@@ -292,6 +312,8 @@ window.__ModuleLoader__.load({
       const [knownIncompatible, setKnownIncompatible] = useState([])
       // 白名单页签里手动输入包名用的草稿
       const [draftPkg, setDraftPkg] = useState('')
+      // 「不能懒加载」体检拒绝后弹出的引导卡片：{ package, reason, code }
+      const [blockPrompt, setBlockPrompt] = useState(null)
 
       const reload = useCallback(async () => {
         setError('')
@@ -354,12 +376,24 @@ window.__ModuleLoader__.load({
         async (pkgName, wantLazy) => {
           setBusy(pkgName)
           setError('')
+          setBlockPrompt(null)
           try {
             const r = await apiPost('/toggle', { package: pkgName, lazy: wantLazy })
             setToast(r.message ?? '已保存')
             await reload()
           } catch (e) {
-            setError(String(e?.message ?? e))
+            const payload = e?.payload ?? {}
+            // 宿主在开启前做了「能否懒加载」体检，拒绝时会带 suggestBlock + 原因。
+            // 这种情况把提示升级成带「加入白名单」按钮的卡片，而不是普通红字。
+            if (payload.suggestBlock === true) {
+              setBlockPrompt({
+                package: payload.package ?? pkgName,
+                reason: payload.error ?? String(e?.message ?? e),
+                code: payload.code ?? null,
+              })
+            } else {
+              setError(String(e?.message ?? e))
+            }
           } finally {
             setBusy('')
           }
@@ -402,6 +436,13 @@ window.__ModuleLoader__.load({
         },
         [reload],
       )
+      // 体检拒绝后，用户点「加入白名单」：加进白名单即等于「以后别再尝试懒加载」。
+      // 必须定义在 setNoLazy 之后 —— 否则渲染时会命中 TDZ（Cannot access before initialization）。
+      const blockAndDismiss = useCallback(async () => {
+        if (blockPrompt === null) return
+        await setNoLazy(blockPrompt.package, true)
+        setBlockPrompt(null)
+      }, [blockPrompt, setNoLazy])
       // 白名单手动添加：校验包名格式后直接沿用 setNoLazy
       const addManual = useCallback(async () => {
         const name = draftPkg.trim()
@@ -457,6 +498,11 @@ window.__ModuleLoader__.load({
           else meta = '未启用'
         }
         const isNoLazyTab = tab === 'noLazy'
+        // 宿主对每个插件做了「能否懒加载」静态体检，结果随 /state 下发。
+        // supported=false 时：开关置灰、不开，并在行内直接给出原因 ——
+        // 用户不用点一下才知道不支持。已在懒加载名单里的行不拦（它已经在用）。
+        const elig = p.lazyEligibility ?? null
+        const blockedByEligibility = !isLazy && elig !== null && elig.supported === false
         // 白名单来源标注：按钮加的项卸载后自动消失，手动输入的项永久保留
         let srcTag = ''
         if (isNoLazyTab && noLazySet.has(p.name)) {
@@ -511,6 +557,14 @@ window.__ModuleLoader__.load({
                   `⚠ ${knownIncompatibleOf(p.name).reason}`,
                 )
               : null,
+            // 静态体检结论：宿主分析 bundle patch 得出的「为什么不能懒加载」
+            blockedByEligibility
+              ? h(
+                  'div',
+                  { style: { ...S.pkgMeta, color: '#d97706' } },
+                  `⚠ 不支持懒加载：${elig.reason}`,
+                )
+              : null,
           ),
           // 白名单按钮：把「此插件不能懒加载」的结论写进 config.noLazyPackages
           noLazySet.has(p.name)
@@ -543,14 +597,27 @@ window.__ModuleLoader__.load({
                 'button',
                 {
                   type: 'button',
-                  disabled: isBusy,
-                  onClick: () => void toggle(p.name, !isLazy),
+                  // 体检不通过且当前没开：直接置灰，点了也只会被宿主拒。
+                  // 已在懒加载中的行仍允许点一下关掉（不能把人锁死）。
+                  disabled: isBusy || blockedByEligibility,
+                  onClick: () => {
+                    if (blockedByEligibility) {
+                      // 置灰按钮理论上点不到，但键盘/程序触发仍可能进这里，
+                      // 直接把拒绝原因摊开，不要静默无反应。
+                      setBlockPrompt({ package: p.name, reason: elig.reason, code: elig.code })
+                      return
+                    }
+                    void toggle(p.name, !isLazy)
+                  },
                   style: {
                     ...S.switch,
                     background: isLazy ? '#4d6bfe' : 'rgba(128,128,128,0.35)',
-                    opacity: isBusy ? 0.5 : 1,
+                    opacity: isBusy || blockedByEligibility ? 0.4 : 1,
+                    cursor: blockedByEligibility ? 'not-allowed' : 'pointer',
                   },
-                  title: isLazy ? '点击移出懒加载' : '点击加入懒加载',
+                  title: blockedByEligibility
+                    ? `不支持懒加载：${elig.reason}`
+                    : (isLazy ? '点击移出懒加载' : '点击加入懒加载'),
                 },
                 h('span', {
                   style: {
@@ -680,6 +747,42 @@ window.__ModuleLoader__.load({
 
         error ? h('div', { style: S.error }, error) : null,
         toast ? h('div', { style: S.toast }, toast) : null,
+
+        // 「不能懒加载」体检查拒：说明原因 + 一键加入白名单，不打开开关
+        blockPrompt !== null
+          ? h(
+              'div',
+              { style: S.blockCard },
+              h('div', { style: S.blockHead },
+                `「${blockPrompt.package}」不支持懒加载，已取消打开`),
+              h('div', { style: S.blockReason }, blockPrompt.reason),
+              h(
+                'div',
+                { style: S.blockActions },
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    style: S.btn,
+                    disabled: busy !== '',
+                    onClick: () => void blockAndDismiss(),
+                  },
+                  '加入白名单',
+                ),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    style: S.btn,
+                    onClick: () => setBlockPrompt(null),
+                  },
+                  '知道了',
+                ),
+                h('span', { style: S.hint },
+                  '加入白名单后，该插件永远不会被设为懒加载（仍是开机正常加载）。'),
+              ),
+            )
+          : null,
 
         h(
           'div',

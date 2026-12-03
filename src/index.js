@@ -867,6 +867,157 @@ function parseInsertRows(patchText) {
 }
 
 /**
+ * 判断某个插件**能不能**被懒加载 —— 在打开开关之前先体检，别等开了才发现崩。
+ *
+ * 为什么需要运行前检测：
+ *   懒加载的实现方式是往 `cordis.patch.yml` 写一条 `disabled: !!js` 表达式来外部禁用
+ *   该 bundle 的主行。这个手段对多数插件无害，但对下面几类插件会造成真实故障：
+ *
+ *   1. **bundle patch 里自带「自省式」!!js 表达式** —— 表达式会去读 `loader.entries()`
+ *      或 `entry.evaluate()` 来推断自己或祖先的 disabled 状态。外部把主行禁掉后，
+ *      这些读取拿到 undefined / 空数组，表达式求值崩溃，整个 bundle 起不来。
+ *      `dsh-mnemon` 就是这一类（它的 `mnemon-bundle` 组行会去回溯主行并 evaluate）。
+ *
+ *   2. **一个 bundle 插入多行（多行 bundle）** —— 我们只能禁用/唤醒主行，其余行启动
+ *      就会加载；于是出现「主行缺席、兄弟行照跑」的劈开状态，依赖主行服务的兄弟行
+ *      要么报错，要么面板不出现。`dsh-aurabot-qq`（1 宿主行 + 6 个 preset 行）就是。
+ *
+ *   3. **主行本身是 group** —— 禁用它会连带折叠整棵子树，副作用不可控。
+ *
+ * 注意这份检测是**静态**的（只读文件，不跑插件代码），因此覆盖不到「apply 时注册
+ * 前端注入行」这类运行时行为 —— 那类仍然靠下面的 KNOWN_INCOMPATIBLE 手写名单兜。
+ *
+ * @returns {{ supported: boolean, reason: string|null, code: string|null, details: object }}
+ */
+function analyzeLazyEligibility(profileDir, packageName) {
+  const details = {}
+  const fail = (code, reason) => ({ supported: false, reason, code, details })
+
+  const packageRoot = join(profileDir, 'node_modules', packageName)
+  const pkgPath = join(packageRoot, 'package.json')
+  if (!existsSync(pkgPath)) {
+    return fail('not-installed', '插件没有安装（在 node_modules 里找不到），无法加入懒加载')
+  }
+
+  let pkg
+  try {
+    pkg = JSON.parse(readFileSync(pkgPath, 'utf8'))
+  } catch (e) {
+    return fail('package-unreadable', 'package.json 读不出来：' + String(e?.message ?? e))
+  }
+
+  // 没有 bundle patch 就没有可定位的行，懒加载无从下手
+  const decl = pkg?.dsh?.bundle?.patch
+  if (decl === undefined || decl === null) {
+    return fail('no-bundle-patch', '该插件没有声明 dsh.bundle.patch，找不到可禁用的行，不能懒加载')
+  }
+
+  const patchText = extractPatchText(packageRoot)
+  if (patchText === null) {
+    return fail('patch-unreadable', 'bundle 的 cordis.patch.yml 读取失败，无法判断能否懒加载')
+  }
+
+  const rows = parseInsertRows(patchText)
+  details.rowCount = rows.length
+  if (rows.length === 0) {
+    return fail('no-insert-row', 'bundle patch 里没有 insert 行，无法定位插件行，不能懒加载')
+  }
+
+  // 选主行：与 writeLazyPatch 完全一致的规则，保证「检测的」和「要禁用的」是同一行
+  const main =
+    rows.find((r) => r.name === packageName) ??
+    rows.find((r) => r.name.startsWith(packageName + '/')) ??
+    rows[0]
+  details.mainRow = { id: main.id, name: main.name }
+
+  // —— 规则 1：自省式 !!js 表达式 ——
+  // 只判「读自身/祖先状态」的表达式；`process.platform === 'win32'` 这类平台判断是安全的，
+  // 大量 bundle 用它来二选一工具行，不能一并拦下。
+  const SELF_INSPECT_PATTERNS = [
+    /Symbol\.for\(\s*['"]cordis\.entry['"]\s*\)/,
+    /loader\.entries\s*\(/,
+    /\.evaluate\s*\(/,
+    /options\.disabled/,
+    /__jsExpr/,
+  ]
+  const jsExprs = patchText
+    .split('\n')
+    // 抓 `disabled: !!js <...>` 之后的内容（含 `>-` 折叠块的正文）
+    .join('\n')
+    .match(/disabled:\s*!!js[\s\S]*?(?=\n\s{0,6}\S|\n\s*-|\Z)/g)
+  if (jsExprs !== null) {
+    for (const expr of jsExprs) {
+      const hit = SELF_INSPECT_PATTERNS.find((re) => re.test(expr))
+      if (hit !== undefined) {
+        details.selfInspectPattern = String(hit)
+        return fail(
+          'self-inspecting-js',
+          '该插件的 bundle 用 !!js 表达式读自身/祖先的 disabled 状态，'
+            + '外部禁用主行会让表达式求值崩溃，整个插件起不来（dsh-mnemon 是这类）',
+        )
+      }
+    }
+  }
+
+  // —— 规则 2：多行 bundle ——
+  // 我们只禁用主行，兄弟行仍会正常加载，形成劈开状态。
+  if (rows.length > 1) {
+    details.siblingRows = rows.filter((r) => r !== main).map((r) => r.id).slice(0, 10)
+    return fail(
+      'multi-row-bundle',
+      `该插件一个 bundle 插入了 ${String(rows.length)} 行（主行 ${main.id} 之外还有 `
+        + `${String(rows.length - 1)} 行）。懒加载只能禁用/唤醒主行，其余行启动即加载，`
+        + '会形成「主行缺席、兄弟行照跑」的劈开状态（dsh-aurabot-qq 这类会丢面板）',
+    )
+  }
+
+  // —— 规则 3：主行是 group ——
+  const mainBlock = extractRowBlock(patchText, main.id)
+  if (mainBlock !== null && /^\s*group:\s*true\s*$/m.test(mainBlock)) {
+    return fail(
+      'group-row',
+      '该插件的主行是 group（分组行），禁用它会连带折叠整棵子树，副作用不可控，不能懒加载',
+    )
+  }
+
+  // —— 规则 4：主行自带静态 disabled ——
+  // 主行本来就 disabled: true（或 !!js 平台判断为真）说明它默认不加载，懒加载没意义。
+  if (mainBlock !== null && /^\s*disabled:\s*(true|!!js)/m.test(mainBlock)) {
+    details.mainRowDisabled = true
+    return fail(
+      'row-already-disabled',
+      '该插件主行本身已声明 disabled（默认就不加载），懒加载对它没有意义',
+    )
+  }
+
+  return { supported: true, reason: null, code: null, details }
+}
+
+/**
+ * 从 patch 文本里切出某个 row id 的整块（到同缩进的下一个 `- id:` 或文件尾）。
+ * 用来判断主行是不是 group、有没有自带 disabled。
+ */
+function extractRowBlock(patchText, rowId) {
+  const lines = patchText.split('\n')
+  const startIdx = lines.findIndex((l) => new RegExp(`^\\s*-\\s+id:\\s*['"]?${escapeRegExp(rowId)}['"]?\\s*$`).test(l))
+  if (startIdx === -1) return null
+  const startIndent = lines[startIdx].length - lines[startIdx].trimStart().length
+  const out = [lines[startIdx]]
+  for (let i = startIdx + 1; i < lines.length; i++) {
+    const line = lines[i]
+    const indent = line.length - line.trimStart().length
+    const t = line.trim()
+    if (t !== '' && indent <= startIndent && t.startsWith('-')) break
+    out.push(line)
+  }
+  return out.join('\n')
+}
+
+function escapeRegExp(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/**
  * 让一条已存在的 disabled 行启动起来。
  *
  * 不能用 `loader.create()`：新建的行会落在 loader 的根树里，不是 profile 的
@@ -1270,7 +1421,18 @@ function mountRoutes(ctx, profileDir, getRuntime) {
 
           // 真实运行状态（懒加载仅存在于 patch 的 disabled 表达式里，不能从 bundles 推）
           const runtime = readRuntimeState(ctx, profileDir, installed.map((p) => p.name))
-          for (const p of installed) p.runtime = runtime[p.name] ?? null
+          for (const p of installed) {
+            p.runtime = runtime[p.name] ?? null
+            // 顺带把「能不能懒加载」的静态体检结果带出去：
+            // 面板据此提前把不支持的行置灰并显示原因，而不是等人点了开关才报错。
+            // 已在懒加载名单里的包跳过检测（它反正已经在用了）。
+            if (cfg.lazyPackages.includes(p.name)) {
+              p.lazyEligibility = { supported: true, reason: null, code: null }
+            } else {
+              const e = analyzeLazyEligibility(profileDir, p.name)
+              p.lazyEligibility = { supported: e.supported, reason: e.reason, code: e.code }
+            }
+          }
 
           return jsonResponse(res, 200, {
             ok: true,
@@ -1316,6 +1478,23 @@ function mountRoutes(ctx, profileDir, getRuntime) {
           // 新方案：不改 bundles（保持插件市场认为「已启用」，设置页可编辑），
           // 而是在 cordis.patch.yml 里给对应行写 disabled: true
           if (wantLazy) {
+            // 开启前先体检：静态分析该插件的 bundle patch，判断外部禁用主行会不会
+            // 把它弄坏（自省式 !!js、多行 bundle、group 主行等）。
+            // 不通过就**直接拒绝打开**，不写任何配置 —— 避免「开了之后插件崩了/面板没了」
+            // 这种只能靠重启才能收拾的状态。前端据此提示「请加入白名单」。
+            const eligibility = analyzeLazyEligibility(profileDir, pkg)
+            if (!eligibility.supported) {
+              return jsonResponse(res, 400, {
+                ok: false,
+                error: eligibility.reason,
+                code: eligibility.code,
+                details: eligibility.details,
+                // 供面板显示「加入白名单」按钮的引导文案
+                suggestBlock: true,
+                package: pkg,
+              })
+            }
+
             if (!inLazy) cfg.lazyPackages.push(pkg)
             // 记入历史名单：将来在市场关闭再开启时，靠它自动恢复懒加载
             if (!Array.isArray(cfg.everLazyPackages)) cfg.everLazyPackages = []
@@ -1532,6 +1711,37 @@ export function apply(ctx, config) {
     log('dropped unmanageable from lazy list: ' + JSON.stringify(cfg.lazyPackages.filter((p) => !isManageable(p, cfg.noLazyPackages))))
     cfg.lazyPackages = filteredLazy
     writeConfig(profileDir, cfg)
+  }
+
+  // 清理名单里「静态体检不通过」的包。
+  //
+  // 打开开关时（/toggle）已经拦了新增，但历史配置里可能还留着老版本放进去的
+  // 不合规包（典型：dsh-aurabot-qq 多行 bundle、dsh-mnemon 自省式 !!js）。
+  // 若不在启动时兜一遍，apply() 后面照样会给它们写 disabled 行 → 重启即故障。
+  // 这里把它们移出懒加载并记入白名单，保证「不会因为历史配置再把它弄坏」。
+  try {
+    const incompatible = []
+    for (const p of cfg.lazyPackages) {
+      const e = analyzeLazyEligibility(profileDir, p)
+      if (!e.supported) incompatible.push({ name: p, code: e.code, reason: e.reason })
+    }
+    if (incompatible.length > 0) {
+      const drop = new Set(incompatible.map((x) => x.name))
+      cfg.lazyPackages = cfg.lazyPackages.filter((p) => !drop.has(p))
+      // 记进白名单（auto）：既然体检明确不支持，就不该再被尝试
+      const blockSet = new Set(cfg.noLazyPackages ?? [])
+      const auto = new Set(Array.isArray(cfg.noLazyAuto) ? cfg.noLazyAuto : [])
+      for (const x of incompatible) {
+        blockSet.add(x.name)
+        auto.add(x.name)
+      }
+      cfg.noLazyPackages = [...blockSet]
+      cfg.noLazyAuto = [...auto]
+      writeConfig(profileDir, cfg)
+      log('dropped lazy-incompatible at startup: ' + JSON.stringify(incompatible))
+    }
+  } catch (e) {
+    log('startup eligibility sweep failed: ' + (e?.message ?? String(e)))
   }
 
   // 同步 cordis.patch.yml 的 disabled 块。
