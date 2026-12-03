@@ -80,11 +80,16 @@ const PATCHES = {
 }
 
 function makeProfile() {
+  return makeProfileWith(PATCHES)
+}
+
+/** 用任意 patch 集合建 profile（场景 5b 需要额外的嵌套用例）。 */
+function makeProfileWith(patches) {
   const dir = mkdtempSync(join(tmpdir(), 'lm-elig-'))
   mkdirSync(join(dir, 'node_modules'), { recursive: true })
   mkdirSync(join(dir, '.dsh-lazy-mount'), { recursive: true })
   writeFileSync(join(dir, 'cordis.yml'), '[]')
-  const bundles = ['dsh-lazy-mount', ...Object.keys(PATCHES)]
+  const bundles = ['dsh-lazy-mount', ...Object.keys(patches)]
   writeFileSync(join(dir, 'package.json'), JSON.stringify({
     name: 'dsh-profile-desktop',
     dsh: { profile: { bundles } },
@@ -96,7 +101,7 @@ function makeProfile() {
     logEnabled: false, applyTraceEnabled: false,
   }))
 
-  for (const [name, patch] of Object.entries(PATCHES)) {
+  for (const [name, patch] of Object.entries(patches)) {
     const d = join(dir, 'node_modules', name)
     mkdirSync(d, { recursive: true })
     const pkg = { name, version: '1.0.0' }
@@ -228,6 +233,52 @@ const byName = Object.fromEntries((state.json.installed ?? []).map((p) => [p.nam
   check('code = group-row', e?.code === 'group-row', e?.code)
   const r = await request(capture.handler, 'POST', '/api/dsh-lazy-mount/toggle', { package: 'pkg-group-main', lazy: true })
   check('toggle 返回 400', r.statusCode === 400, r.statusCode)
+}
+
+// --- 场景5b：config 块内嵌的 - id: 不能被算成 insert 行 ---
+// 真实回归：dsh-aurabot-qq 顶层只有 7 行，但它的 agent-preset 行里嵌着一堆
+// persona / tool-* 子行，早先的解析器把它们全算进去，报出「64 行」——
+// 结论虽然同样是拒绝，但数字必须是真的，否则用户看不懂也不敢信。
+{
+  console.log('\n场景5b 内嵌 config 的 - id: 不计入行数')
+  const dir2 = makeProfileWith({
+    'pkg-nested': `- insert:
+    - id: nested-main
+      name: pkg-nested
+    - id: nested-preset
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: nested-preset-id
+        name: Nested Preset
+        config:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+          - id: tool-bash
+            name: '@deepseek-ai/dsh-tool-bash'
+            disabled: !!js process.platform === 'win32'
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+          - id: compaction
+            name: cordis:group
+            group: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
+              - id: command-compact
+                name: '@deepseek-ai/dsh-command-compact'
+`,
+  })
+  process.env.DSH_PROFILE_DIR = dir2
+  const cap2 = {}
+  mod.apply(makeCtx(cap2), {})
+  await new Promise((r) => setTimeout(r, 250))
+  const st2 = await request(cap2.handler, 'GET', '/api/dsh-lazy-mount/state')
+  const p2 = (st2.json.installed ?? []).find((x) => x.name === 'pkg-nested')
+  const rowCount = p2?.lazyEligibility?.reason?.match(/(\d+) 行/)
+  console.log('    reason =', String(p2?.lazyEligibility?.reason).slice(0, 60))
+  check('判定为不支持（多行）', p2?.lazyEligibility?.supported === false, JSON.stringify(p2?.lazyEligibility))
+  check('行数是 2（内嵌 id 未被计入）', rowCount?.[1] === '2', `解析到 ${rowCount?.[1]} 行`)
+  process.env.DSH_PROFILE_DIR = dir
 }
 
 // --- 场景6：主行本就 disabled → 拒绝 ---

@@ -33,11 +33,19 @@
   `dsh-aurabot-qq`）会在 `apply()` 被移出 `lazyPackages` 并自动记入白名单，
   避免重启后仍然给它写 `disabled` 行而再次出故障。
 
+### 修复
+
+- **多行 bundle 的行数统计错误**。`parseInsertRows` 原来把 `config:` 块内嵌的
+  `- id:`（agent preset 的 `persona` / `tool-*` / `compaction-*` 子行）也算成 insert 行，
+  于是 `dsh-aurabot-qq` 顶层实际只有 **7 行**，却报成「插入了 64 行」。结论（拒绝）没错，
+  但数字是假的，用户看了不敢信。现在只有 insert 直接子缩进上的 `- id:` 才计入，
+  `name` 也只取该行自己的。
+
 ### 测试
 
-- 新增 `tests/verify-lazy-eligibility.mjs`（9 场景 33 断言）：普通插件放行、
-  平台判断不误杀、自省式拒绝、多行拒绝、group 拒绝、已 disabled 拒绝、
-  无 patch 拒绝、已开启可关闭、拒绝后加白名单。
+- 新增 `tests/verify-lazy-eligibility.mjs`（10 场景 35 断言）：普通插件放行、
+  平台判断不误杀、自省式拒绝、多行拒绝、**内嵌 config 不计入行数**、group 拒绝、
+  已 disabled 拒绝、无 patch 拒绝、已开启可关闭、拒绝后加白名单。
 
 ## [1.4.0] — 2026-12-03
 

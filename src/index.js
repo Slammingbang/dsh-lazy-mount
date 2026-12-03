@@ -831,6 +831,11 @@ function parseInsertRows(patchText) {
   let cur = null
   let inInsert = false
   let insertIndent = -1
+  // insert 之下「直接子行」的缩进。只有这个缩进上的 `- id:` 才是一条新行；
+  // 更深缩进的 `- id:` 是某行的 config 块内嵌（agent preset 的 persona/tool-* 之类），
+  // 不是 insert 行。不区分的话 dsh-aurabot-qq 的 7 行会被数成 64 行。
+  let rowIndent = -1
+
   for (const raw of lines) {
     const line = raw.replace(/\t/g, '  ')
     const t = line.trim()
@@ -842,23 +847,30 @@ function parseInsertRows(patchText) {
       cur = null
       inInsert = true
       insertIndent = indent
+      rowIndent = -1
       continue
     }
     if (inInsert && indent <= insertIndent) {
       if (cur && cur.id && cur.name) rows.push(cur)
       cur = null
       inInsert = false
+      rowIndent = -1
       if (!t.startsWith('-')) continue
     }
     if (!inInsert) continue
 
     const idM = /^-\s+id:\s*['"]?([^'"#\s]+)['"]?/.exec(t)
     if (idM) {
+      // 第一条 `- id:` 确立行缩进；之后只有同缩进的才算新行
+      if (rowIndent === -1) rowIndent = indent
+      if (indent !== rowIndent) continue // 内嵌块里的 id，跳过
       if (cur && cur.id && cur.name) rows.push(cur)
       cur = { id: idM[1], name: undefined }
       continue
     }
     if (!cur) continue
+    // name 只取当前行自己的（还没取到过），内嵌块的 name 不覆盖
+    if (cur.name !== undefined) continue
     const nameM = /^name:\s*['"]?([^'"#\s]+)['"]?/.exec(t)
     if (nameM) cur.name = nameM[1]
   }
@@ -889,7 +901,7 @@ function parseInsertRows(patchText) {
  *
  * @returns {{ supported: boolean, reason: string|null, code: string|null, details: object }}
  */
-function analyzeLazyEligibility(profileDir, packageName) {
+export function analyzeLazyEligibility(profileDir, packageName) {
   const details = {}
   const fail = (code, reason) => ({ supported: false, reason, code, details })
 
