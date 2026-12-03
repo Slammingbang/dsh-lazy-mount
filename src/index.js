@@ -1033,6 +1033,123 @@ function runtimeChangeHint(wantLazy, pkg) {
 }
 
 // ============================================================
+// 版本检测（只读，不碰配置与 patch）
+// ============================================================
+
+const PKG_NAME = 'dsh-lazy-mount'
+
+/**
+ * 检测源：官方 registry 优先，失败回落国内镜像。
+ * 用 `/latest` 端点而不是完整 packument —— 后者几百 KB，只为读一个版本号不值。
+ *
+ * `LAZY_MOUNT_VERSION_SOURCES` 只用逗号分隔的 URL 覆盖，供测试指向本地假 registry；
+ * 与 `LAZY_MOUNT_DEBUG` 一样是本插件自己的开关，故意不带 DSH_ 前缀。
+ * 正常运行时不设置，走下面两个默认源。
+ */
+function versionSources() {
+  const override = process.env.LAZY_MOUNT_VERSION_SOURCES
+  if (typeof override === 'string' && override.trim() !== '') {
+    const urls = override.split(',').map((s) => s.trim()).filter((s) => s !== '')
+    if (urls.length > 0) return urls
+  }
+  return [
+    `https://registry.npmjs.org/${PKG_NAME}/latest`,
+    `https://mirrors.cloud.tencent.com/npm/${PKG_NAME}/latest`,
+  ]
+}
+
+/** 结果缓存 10 分钟：开面板不该每次都打网络。 */
+const VERSION_CACHE_MS = 10 * 60 * 1000
+/** 单次请求超时：慢就回落镜像，不拖着面板。 */
+const VERSION_TIMEOUT_MS = 8000
+
+let versionCache = null // { at, payload }
+
+/** 本插件自己的版本：从本文件所在目录的 package.json 读（link 安装时即 src/）。 */
+function currentVersion() {
+  try {
+    const here = dirname(fileURLToPath(import.meta.url))
+    const pkg = JSON.parse(readFileSync(join(here, 'package.json'), 'utf8'))
+    return typeof pkg?.version === 'string' ? pkg.version : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 比较两个语义化版本，只看 x.y.z 三段，忽略 `-rc.1` 这类预发布后缀
+ * （本插件只用正式版本号，简单比较就够）。
+ * @returns {number} a>b 返回 1，a<b 返回 -1，相等返回 0；无法解析返回 0
+ */
+function compareVersions(a, b) {
+  const parse = (v) => {
+    const m = /^(\d+)\.(\d+)\.(\d+)/.exec(String(v ?? '').trim())
+    return m === null ? null : [Number(m[1]), Number(m[2]), Number(m[3])]
+  }
+  const pa = parse(a)
+  const pb = parse(b)
+  if (pa === null || pb === null) return 0
+  for (let i = 0; i < 3; i++) {
+    if (pa[i] > pb[i]) return 1
+    if (pa[i] < pb[i]) return -1
+  }
+  return 0
+}
+
+async function fetchLatestVersion() {
+  let lastError = ''
+  for (const url of versionSources()) {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), VERSION_TIMEOUT_MS)
+    try {
+      const res = await fetch(url, {
+        signal: controller.signal,
+        headers: { accept: 'application/json' },
+      })
+      if (!res.ok) throw new Error(`HTTP ${String(res.status)}`)
+      const body = await res.json()
+      if (typeof body?.version !== 'string' || body.version === '') {
+        throw new Error('no version in response')
+      }
+      return { latest: body.version, source: url }
+    } catch (e) {
+      lastError = e?.name === 'AbortError' ? 'timeout' : String(e?.message ?? e)
+      log(`version check failed for ${url}: ${lastError}`)
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+  return { latest: null, error: lastError === '' ? 'all sources failed' : lastError }
+}
+
+/**
+ * 组装版本检测结果。网络失败不是错误状态，只是 `latest` 为 null + error 说明，
+ * 面板据此显示「无法检测」，不影响其它功能。
+ * @param force true 时绕过缓存
+ */
+async function checkVersion(force) {
+  const current = currentVersion()
+  if (!force && versionCache !== null && Date.now() - versionCache.at < VERSION_CACHE_MS) {
+    return { ...versionCache.payload, cached: true, checkedAt: versionCache.at }
+  }
+
+  const r = await fetchLatestVersion()
+  const latest = r.latest ?? null
+  const payload = {
+    ok: latest !== null,
+    current,
+    latest,
+    hasUpdate: latest !== null && current !== null ? compareVersions(latest, current) > 0 : false,
+    // 顺带给出「当前比线上还新」的情况：本地开发态常见（改了代码还没发版）
+    ahead: latest !== null && current !== null ? compareVersions(current, latest) > 0 : false,
+    source: r.source ?? null,
+    error: r.error ?? null,
+  }
+  versionCache = { at: Date.now(), payload }
+  return { ...payload, cached: false, checkedAt: versionCache.at }
+}
+
+// ============================================================
 // HTTP 路由
 // ============================================================
 
@@ -1111,8 +1228,7 @@ function connectionRejection(req, ctx, sctx) {
 }
 
 function mountRoutes(ctx, profileDir, getRuntime) {
-  return ctx.inject(['webServer'], (sctx) => {
-    const handler = async (req, res) => {
+  return ctx.inject(['webServer'], (sctx) => {    const handler = async (req, res) => {
       const url = new URL(req.url ?? '/', 'http://127.0.0.1')
       const path = url.pathname
 
@@ -1296,6 +1412,15 @@ function mountRoutes(ctx, profileDir, getRuntime) {
           const cfg = readConfig(profileDir)
           const rows = readLogs(profileDir, cfg.logRetainDays ?? LOG_RETAIN_DAYS)
           return jsonResponse(res, 200, { ok: true, logs: rows })
+        }
+
+        // GET /api/dsh-lazy-mount/version[?force=1]
+        // 对应市场目录滞后：面板自己直连 npm 查最新版，不依赖市场缓存。
+        // 只读，不改任何配置或 patch；失败也只返回 error 字段。
+        if (path === ROUTE_PREFIX + '/version' && req.method === 'GET') {
+          const force = url.searchParams.get('force') === '1'
+          const result = await checkVersion(force)
+          return jsonResponse(res, 200, result)
         }
 
         // POST /api/dsh-lazy-mount/remount  { package }

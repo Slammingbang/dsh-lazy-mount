@@ -1,6 +1,6 @@
 {
   "name": "dsh-lazy-mount",
-  "version": "1.3.4",
+  "version": "1.4.0",
   "type": "module",
   "description": "Defer heavy plugin activation until after the window is usable. Pick which plugins load late, from a settings page. · DSH 插件懒加载管理器：把重型插件的加载推迟到窗口可用之后，面板可选延迟哪些插件。",
   "keywords": [

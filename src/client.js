@@ -235,6 +235,33 @@ window.__ModuleLoader__.load({
         alignItems: 'center',
         marginBottom: 8,
       },
+      // —— 版本检测状态条 ——
+      verBar: {
+        display: 'flex',
+        alignItems: 'center',
+        gap: 8,
+        flexWrap: 'wrap',
+        padding: '7px 10px',
+        marginBottom: 10,
+        borderRadius: 6,
+        fontSize: 12,
+        border: '1px solid var(--dsh-border, rgba(128,128,128,0.22))',
+      },
+      verText: { flex: '1 1 auto', minWidth: 0, lineHeight: 1.5 },
+      verMuted: { opacity: 0.6 },
+      verUp: { color: '#d97706', fontWeight: 600 },
+      verOk: { color: '#16a34a' },
+      verBtn: {
+        flexShrink: 0,
+        fontSize: 11,
+        padding: '3px 9px',
+        borderRadius: 5,
+        cursor: 'pointer',
+        border: '1px solid var(--dsh-border, rgba(128,128,128,0.3))',
+        background: 'transparent',
+        color: 'inherit',
+        fontFamily: 'inherit',
+      },
       input: {
         flex: '1 1 auto',
         minWidth: 0,
@@ -291,6 +318,23 @@ window.__ModuleLoader__.load({
         return () => clearTimeout(t)
       }, [toast])
 
+      // —— 版本检测：市场目录每日构建，可能滞后于 npm，所以面板自己直连 registry ——
+      // null = 还没查过；对象 = 已有结果（ok 为 false 时带 error 说明）
+      const [versionInfo, setVersionInfo] = useState(null)
+      const [checkingVersion, setCheckingVersion] = useState(false)
+
+      const checkVersion = useCallback(async (force) => {
+        setCheckingVersion(true)
+        try {
+          const data = await apiGet('/version' + (force === true ? '?force=1' : ''))
+          setVersionInfo(data)
+        } catch (e) {
+          setVersionInfo({ ok: false, error: String(e?.message ?? e) })
+        } finally {
+          setCheckingVersion(false)
+        }
+      }, [])
+
       const loadLogs = useCallback(async () => {
         try {
           const data = await apiGet('/logs')
@@ -300,6 +344,11 @@ window.__ModuleLoader__.load({
           setError(String(e?.message ?? e))
         }
       }, [])
+
+      // 打开面板自动查一次（走宿主端 10 分钟缓存，不会每次都打网络）
+      useEffect(() => {
+        void checkVersion(false)
+      }, [checkVersion])
 
       const toggle = useCallback(
         async (pkgName, wantLazy) => {
@@ -513,16 +562,97 @@ window.__ModuleLoader__.load({
         )
       }
 
+      // 版本状态条：把 versionInfo 的四种状态翻译成一行可读文字 + 一个重查按钮。
+      // 语义化版本比较在宿主端做，这里只负责显示。
+      const renderVersionBar = () => {
+        const btn = h(
+          'button',
+          {
+            type: 'button',
+            style: S.verBtn,
+            disabled: checkingVersion,
+            title: '直接从 npm registry 查询最新版本（绕过市场目录缓存）',
+            onClick: () => void checkVersion(true),
+          },
+          checkingVersion ? '检测中…' : '检测更新',
+        )
+
+        if (versionInfo === null) {
+          return h(
+            'div',
+            { style: S.verBar },
+            h('span', { style: S.verText },
+              h('span', { style: S.verMuted }, '版本检测中…')),
+            btn,
+          )
+        }
+
+        const cur = versionInfo.current ?? '?'
+        const latest = versionInfo.latest ?? null
+
+        // 检测失败：网络或 registry 不可达，不影响其它功能
+        if (versionInfo.ok !== true || latest === null) {
+          return h(
+            'div',
+            { style: S.verBar },
+            h('span', { style: S.verText },
+              `当前版本 ${cur}`,
+              h('span', { style: S.verMuted }, ' · 无法检测最新版'),
+              versionInfo.error
+                ? h('span', { style: S.verMuted }, `（${String(versionInfo.error).slice(0, 80)}）`)
+                : null),
+            btn,
+          )
+        }
+
+        // 本地比线上还新：开发态常见（改了代码没发版）
+        if (versionInfo.ahead === true) {
+          return h(
+            'div',
+            { style: S.verBar },
+            h('span', { style: S.verText },
+              `版本 ${cur}`,
+              h('span', { style: S.verMuted }, ` · 线上 ${latest} · 本地开发态领先`)),
+            btn,
+          )
+        }
+
+        if (versionInfo.hasUpdate === true) {
+          return h(
+            'div',
+            { style: S.verBar },
+            h('span', { style: S.verText },
+              `版本 ${cur}`,
+              h('span', { style: S.verUp }, ` → ${latest} 有新版本`),
+              h('span', { style: S.verMuted }, '（市场目录每日构建，可能滞后；可直接从 npm 更新）')),
+            btn,
+          )
+        }
+
+        return h(
+          'div',
+          { style: S.verBar },
+          h('span', { style: S.verText },
+            `版本 ${cur}`,
+            h('span', { style: S.verOk }, ' · 已是最新')),
+          btn,
+        )
+      }
+
       return h(
         'div',
         { style: S.wrap },
         h('h2', { style: S.h2 }, '懒加载管理'),
+
         h(
           'p',
           { style: S.hint },
           `打开开关的插件不在启动时加载，DSH 启动后 ${delaySec} 秒自动挂载，改动需重启 DSH 生效。` +
             `「禁止懒加载」是硬约束，写进白名单后该插件永远不会被设为懒加载。`,
         ),
+
+        // 版本检测状态条（市场目录可能滞后于 npm，这里直连 registry）
+        renderVersionBar(),
 
         // Tab
         h(
