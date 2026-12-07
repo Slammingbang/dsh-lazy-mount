@@ -2,7 +2,7 @@
 
 本文件随仓库走 Git。Mnemon 那边只保留索引，不作为正文来源。
 
-最后更新：2026-12-07（对应 1.5.4）
+最后更新：2026-12-07（对应 1.5.5）
 
 ---
 
@@ -63,6 +63,7 @@
 | 1.4.0 | 面板版本检测：`GET /version` 直连 npm（10 分钟缓存、腾讯镜像回落），绕开市场目录滞后 |
 | 1.5.0 | 开启前**静态体检** `analyzeLazyEligibility()`；统一闸门 `explainIneligible()`；内置包带 `builtin`/`builtinMode` 返回；默认白名单；启动清扫历史不合规项；修复 `parseInsertRows` 把 config 内嵌 id 算成 insert 行 |
 | 1.5.1 ~ 1.5.4 | 面板警告配色多轮修复，最终为「注入样式表 + `!important`，只改琥珀色文字、无背景」；标题加 `UI x.y.z` 客户端构建标记 |
+| 1.5.5 | 标题行右侧加「GitHub / 问题反馈」两个药丸按钮（内联 SVG 图标 + `currentColor`），链接 `target="_blank" rel="noreferrer"` 新标签页打开；版本标记 `UI 1.5.5` |
 
 **统一闸门 `explainIneligible()`** 的判定顺序（`/state`、`/toggle`、启动清扫三处共用，
 文案与判定逐字一致）：
@@ -205,7 +206,7 @@ DSH 桌面壳的显示顺序是：host 全部插件 apply 完 → host 发 `read
 | 插件源码 | `D:\项目\dsh工具\dsh-lazy-mount\src` |
 | profile | `D:\aitools\dsh\home\profiles\desktop` |
 | 挂载方式 | junction `node_modules\dsh-lazy-mount` → 源码 `src` 目录 |
-| 当前版本 | `1.5.4`（npm latest 同步） |
+| 当前版本 | `1.5.5`（本地；npm latest 仍 `1.5.4`，尚未发布） |
 | 自动化测试 | `tests/verify-*.mjs`，共 **17 个** |
 | 状态文件 | `.dsh-lazy-mount/config.json` |
 | 启动结果日志 | `.dsh-lazy-mount/logs/<日期>.jsonl` |

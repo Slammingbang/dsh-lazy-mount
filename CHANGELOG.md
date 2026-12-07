@@ -2,6 +2,19 @@
 
 本项目遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.5.5] — 2026-12-07
+
+### 新增
+
+- **面板标题行右侧加两个入口**：「GitHub」指向
+  `https://github.com/Slammingbang/dsh-lazy-mount`，「问题反馈」指向该仓库的 issues 页。
+  链接用 `target="_blank" rel="noreferrer"` 在浏览器新标签页打开，不打断当前设置页。
+- 外观参考 `dsh-archive-manager` 的头部入口：**图标 + 文案的药丸按钮**（1px 边框、
+  淡底、8px 圆角、图标 14px、字号 12px、字重 500）。图标是内联 SVG，`fill`/`stroke`
+  用 `currentColor`，跟随主题文字色；hover 与键盘焦点样式走注入样式表的 `.dlm-pill` 规则
+  （内联样式写不了 `:hover` / `:focus-visible`）。
+- 标题的客户端构建标记更新为 **`UI 1.5.5`**。
+
 ## [1.5.4] — 2026-12-03
 
 ### 调整

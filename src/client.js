@@ -15,6 +15,8 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     const API = '/api/dsh-lazy-mount'
+    const REPO_URL = 'https://github.com/Slammingbang/dsh-lazy-mount'
+    const ISSUES_URL = 'https://github.com/Slammingbang/dsh-lazy-mount/issues'
 
     // —— 警告样式表 ——
     // 内联 style 在本机主题下改不动文字颜色（设了 color / WebkitTextFillColor 仍是白色），
@@ -32,6 +34,9 @@ window.__ModuleLoader__.load({
         '  -webkit-text-fill-color:#d97706 !important;',
         '  background:transparent !important;',
         '}',
+        '.dlm-pill{ text-decoration:none; }',
+        '.dlm-pill:hover{ background:rgba(128,128,128,0.22) !important; border-color:rgba(128,128,128,0.45) !important; }',
+        '.dlm-pill:focus-visible{ outline:2px solid #4d6bfe; outline-offset:2px; }',
       ].join('\n')
       document.head.appendChild(styleEl)
     }
@@ -64,6 +69,26 @@ window.__ModuleLoader__.load({
       wrap: { padding: '4px 2px', fontSize: 13, color: 'inherit' },
       h2: { fontSize: 16, fontWeight: 600, margin: '0 0 6px' },
       hint: { fontSize: 12, opacity: 0.65, margin: '0 0 14px', lineHeight: 1.6 },
+      headerRight: { marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8 },
+      // 标题行右侧的入口按钮：外观对齐 dsh-archive-manager 的 outline + sm 按钮
+      // （1px 边框 + 淡底 + 8px 圆角 + 图标 14px），hover 交给注入样式表 .dlm-pill。
+      pill: {
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: 6,
+        padding: '5px 10px',
+        borderRadius: 8,
+        border: '1px solid rgba(128,128,128,0.32)',
+        background: 'rgba(128,128,128,0.12)',
+        color: 'inherit',
+        fontFamily: 'inherit',
+        fontSize: 12,
+        fontWeight: 500,
+        lineHeight: 1,
+        whiteSpace: 'nowrap',
+        cursor: 'pointer',
+      },
+      pillIcon: { width: 14, height: 14, display: 'block', flexShrink: 0 },
       toolbar: { display: 'flex', gap: 8, alignItems: 'center', marginBottom: 12, flexWrap: 'wrap' },
       btn: {
         fontSize: 12,
@@ -313,6 +338,44 @@ window.__ModuleLoader__.load({
         color: 'inherit',
         fontFamily: 'inherit',
       },
+    }
+
+    // —— 标题行入口图标（内联 SVG，颜色跟随文字，不额外加载资源）——
+    function GitHubIcon() {
+      return h(
+        'svg',
+        {
+          viewBox: '0 0 16 16',
+          'aria-hidden': true,
+          focusable: false,
+          style: S.pillIcon,
+          fill: 'currentColor',
+        },
+        h('path', {
+          d:
+            'M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.03 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.012 8.012 0 0 0 16 8c0-4.42-3.58-8-8-8Z',
+        }),
+      )
+    }
+
+    function FeedbackIcon() {
+      return h(
+        'svg',
+        {
+          viewBox: '0 0 16 16',
+          'aria-hidden': true,
+          focusable: false,
+          style: S.pillIcon,
+          fill: 'none',
+          stroke: 'currentColor',
+          strokeWidth: 1.4,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+        },
+        // 对话气泡 + 一条横线：与归档管理面板的反馈图标同一语义
+        h('path', { d: 'M13.6 9.1a1.6 1.6 0 0 1-1.6 1.6H6.2L3.2 13v-2.3h-.4a1.6 1.6 0 0 1-1.6-1.6V4a1.6 1.6 0 0 1 1.6-1.6h9.2A1.6 1.6 0 0 1 13.6 4z' }),
+        h('path', { d: 'M4.6 6.4h6.8' }),
+      )
     }
 
     function LazyMountSection() {
@@ -814,15 +877,47 @@ window.__ModuleLoader__.load({
         { style: S.wrap },
         h(
           'h2',
-          { style: S.h2 },
+          { style: { ...S.h2, display: 'flex', alignItems: 'center', gap: 8 } },
           '懒加载管理',
           // 客户端构建标记：用于区分「宿主版本」与「渲染进程实际加载的 client.js 版本」。
           // 宿主版本可能已是新版，但渲染进程可能还在用旧的 client 缓存；
           // 看到这个标记变了，才说明 UI 代码真的换新了。
           h(
             'span',
-            { style: { fontSize: 11, fontWeight: 400, opacity: 0.45, marginLeft: 8 } },
-            'UI 1.5.4',
+            { style: { fontSize: 11, fontWeight: 400, opacity: 0.45 } },
+            'UI 1.5.5',
+          ),
+          // 仓库与反馈入口：与 dsh-archive-manager 同款「图标 + 文案」小按钮，
+          // 新标签页打开，不打断当前设置页
+          h(
+            'span',
+            { style: S.headerRight },
+            h(
+              'a',
+              {
+                className: 'dlm-pill',
+                style: S.pill,
+                href: REPO_URL,
+                target: '_blank',
+                rel: 'noreferrer',
+                title: 'GitHub 仓库',
+              },
+              h(GitHubIcon),
+              'GitHub',
+            ),
+            h(
+              'a',
+              {
+                className: 'dlm-pill',
+                style: S.pill,
+                href: ISSUES_URL,
+                target: '_blank',
+                rel: 'noreferrer',
+                title: '报告问题、提需求',
+              },
+              h(FeedbackIcon),
+              '问题反馈',
+            ),
           ),
         ),
 
