@@ -2,7 +2,34 @@
 
 本文件随仓库走 Git。Mnemon 那边只保留索引，不作为正文来源。
 
-最后更新：2026-11-29
+最后更新：2026-12-07（对应 1.5.4）
+
+---
+
+## 待办
+
+### T1 · 警告色「内联 color 不生效」的根因未确证（2026-12-07 记录）
+
+面板「不支持懒加载」那行，用**内联样式**设 `color` / `WebkitTextFillColor` 在用户主题下
+**始终显示为白色**；而同为内联的 `opacity`、`fontSize` 却明显生效。
+
+已排查：
+- 逐处扫过 `app.asar`（199MB），**没有**全局 `-webkit-text-fill-color` 覆盖规则
+  （该属性只出现在密码掩码组件与 CSS 属性名清单里）
+- 排除过「渲染进程 client 缓存」：标题的 `UI x.y.z` 构建标记证明 client 已是新版
+
+当前绕过方案（1.5.4 起，可用）：运行时向 `document.head` 注入一条样式表，
+用 `!important` 定义 `.dlm-warn { color:#d97706; -webkit-text-fill-color:#d97706; }`，
+警告行改用 `className: 'dlm-warn'`。`!important` 的样式表规则优先于不带 `!important`
+的内联样式，因此能生效。
+
+**待做**：若要根治，需要反编译 web shell 的样式树确认真正覆盖源（成本高、收益低，
+优先级低）。勿再尝试「改内联 color」，已验证无效。
+
+### T2 · `MEMORY.md`（工作参考记忆）有过期条目
+
+- 「现有 8 个测试」→ 实际 **17 个**
+- 发布身份里「当前 1.3.3」→ 实际 **1.5.4**
 
 ---
 
@@ -26,6 +53,44 @@
 - 用户在面板主动开户时仍会写回 bundles（那是明确要启用，与「市场关闭」不同）。
 
 测试：`tests/verify-r1-market.mjs`，四个场景共 10 项断言。
+
+### 1.3.4 ~ 1.5.4 已实现（2026-12-01 ~ 12-07）
+
+| 版本 | 内容 |
+|---|---|
+| 1.3.3 | 白名单区分来源：`noLazyAuto` 记录「面板按钮加的」，插件卸载后自动清理；手动输入的永久保留 |
+| 1.3.4 | **运行时改开关只写 `config.json`、绝不重写 patch**（避免热重载把插件当场卸载）；手动关闭同时清 `everLazyPackages`（避免重启又被 R1 恢复） |
+| 1.4.0 | 面板版本检测：`GET /version` 直连 npm（10 分钟缓存、腾讯镜像回落），绕开市场目录滞后 |
+| 1.5.0 | 开启前**静态体检** `analyzeLazyEligibility()`；统一闸门 `explainIneligible()`；内置包带 `builtin`/`builtinMode` 返回；默认白名单；启动清扫历史不合规项；修复 `parseInsertRows` 把 config 内嵌 id 算成 insert 行 |
+| 1.5.1 ~ 1.5.4 | 面板警告配色多轮修复，最终为「注入样式表 + `!important`，只改琥珀色文字、无背景」；标题加 `UI x.y.z` 客户端构建标记 |
+
+**统一闸门 `explainIneligible()`** 的判定顺序（`/state`、`/toggle`、启动清扫三处共用，
+文案与判定逐字一致）：
+
+| 顺序 | 闸门 | source | 引导动作 |
+|---|---|---|---|
+| 1 | 内置黑名单（官方包 / 本插件 / dshmarket / dsh-mnemon） | `builtin` | 无（硬约束） |
+| 2 | 手写名单 `KNOWN_INCOMPATIBLE`（运行时坑，静态看不出来） | `known-incompatible` | 无（硬约束） |
+| 3 | 用户白名单 `noLazyPackages` | `whitelist` | 移出白名单 |
+| 4 | 静态体检 `analyzeLazyEligibility()` | `static` | 加入白名单 |
+
+`severity` 决定面板配色：`info`（管理器自身 / 用户白名单 / 官方包）= 灰字；
+`warn`（静态体检 / 手写名单 / `dsh-mnemon`）= 琥珀色警告。
+
+**静态体检的 5 类拒绝**（只读文件、不跑插件代码、不联网）：
+
+| code | 判定 |
+|---|---|
+| `self-inspecting-js` | bundle 的 `!!js` 读自身/祖先 disabled（`loader.entries()`、`entry.evaluate()`、`options.disabled`、`Symbol.for('cordis.entry')`、`__jsExpr`） |
+| `multi-row-bundle` | 一个 bundle 插入多行 → 只能禁主行，兄弟行照跑、半启动 |
+| `group-row` | 主行是 `group: true` |
+| `row-already-disabled` | 主行自带 `disabled` |
+| `no-bundle-patch` / `patch-unreadable` / `no-insert-row` / `package-unreadable` / `not-installed` | 文件层问题 |
+
+> `process.platform === 'win32'` 这类平台判断的 `!!js` 是安全的，**不会**被误判成自省式。
+
+实测结论（真实 profile）：`dsh-mnemon` → `self-inspecting-js`；`dsh-aurabot-qq`（7 行）、
+`@michengai/dsh-codex-ui`（7 行）→ `multi-row-bundle`；其余 7 个常驻懒加载包全部放行。
 
 ---
 
@@ -71,8 +136,7 @@ loader 按 `name` 找不到包 → 插入行无法实例化 → 插件从未激�
 | 2 | 用 `loader.create()` 热挂载后，侧边栏图标消失 | `name` 必须传**真实包名**（不能是 `cordis:include`），否则 `clientModules` 服务扫不到 `dsh.client`，前端 bundle 无法提供 |
 | 3 | `/plugins/<pkg>/assets/icon.svg` 全部 404 | 多数插件 `exports` 只声明 `./icon`，不导出 `./assets/*`。改为 Host 端把图标读成 `data:<mime>;base64,...` 内联返回（限 ≤256KB） |
 | 4 | 禁用 mnemon 导致 `TypeError: Cannot read properties of undefined (reading 'map')` | mnemon 的 `cordis.patch.yml` 用 `!!js` 表达式读自身 disabled 状态，禁用主行会让表达式炸。已把 `dsh-mnemon` 加入 `UNMANAGEABLE_NAMES`；同时修掉「一次禁用 bundle 全部子行」的过度禁用 |
-| 5 | 禁用 `dsh-ops` 后报 `Unknown agent preset: ops-ptc` | 该插件提供 `ops-ptc` preset。**注**：用户已于 2026-11-29 自行卸载 `dsh-ops`，此条仅作背景 |
-| 6 | 沙箱里 `tasklist` 返回空 | 改用 `pwsh -NoProfile -Command "Get-Process \| Where-Object {...}"` |
+| 5 | 沙箱里 `tasklist` 返回空 | 改用 `pwsh -NoProfile -Command "Get-Process \| Where-Object {...}"` |
 
 ---
 
@@ -128,6 +192,9 @@ DSH 桌面壳的显示顺序是：host 全部插件 apply 完 → host 发 `read
 - 手动编辑 `cordis.patch.yml` 时**不要动管理块**（`# >>> dsh-lazy-mount managed block` 之间），会被插件重写
 - **不要**把懒加载包从 `package.json` 的 `bundles` 移除 —— 会立刻让它的设置页变只读
 - **不要**把 `dsh-mnemon` 设为懒加载 —— 会 TypeError
+- **不要从市场更新本插件** —— 会用实体目录替换 junction，本地 `link` 开发失效
+- **不要在仓库根加 `package.json`** —— 市场条目按 monorepo 子包引用 `src/`，加了会改变语义
+- 面板里改开关**不会立即生效**，需重启 DSH（当前进程不重载插件，见 1.3.4 改动）
 
 ---
 
@@ -138,6 +205,8 @@ DSH 桌面壳的显示顺序是：host 全部插件 apply 完 → host 发 `read
 | 插件源码 | `D:\项目\dsh工具\dsh-lazy-mount\src` |
 | profile | `D:\aitools\dsh\home\profiles\desktop` |
 | 挂载方式 | junction `node_modules\dsh-lazy-mount` → 源码 `src` 目录 |
+| 当前版本 | `1.5.4`（npm latest 同步） |
+| 自动化测试 | `tests/verify-*.mjs`，共 **17 个** |
 | 状态文件 | `.dsh-lazy-mount/config.json` |
 | 启动结果日志 | `.dsh-lazy-mount/logs/<日期>.jsonl` |
 | apply 痕迹 | `.dsh-lazy-mount/logs/apply-<日期>.log` |
@@ -156,21 +225,33 @@ DSH 桌面壳的显示顺序是：host 全部插件 apply 完 → host 发 `read
 | `logRetainDays` | `7` | 保留天数。`<日期>.jsonl` 与 `apply-<日期>.log` 都按此清理 |
 | `everLazyPackages` | `[]` | 用户曾配置为懒加载的包（市场关闭时不清除）。市场重新开启时靠它自动恢复，勿手动清空 |
 | `noLazyPackages` | `[]` | **用户白名单**：已知不能懒加载的包，与内置名单叠加生效。可在面板点「禁止懒加载」维护 |
+| `noLazyAuto` | `[]` | 白名单**来源标记**：在此表里的名字视为「面板按钮加的」，插件卸载后自动清理；不在其中的视为「手动输入」，永久保留 |
 
 > `excludedPackages` 已在 1.3.0 移除（「排除」功能整体下线，只保留白名单）。旧配置里的该字段
 > 会在下次写盘时被自动丢弃，无需手动清理。
 
 ### 白名单机制
 
-内置名单（改代码才能变）：`@deepseek-ai/*`、`dsh-lazy-mount`、`dshmarket`、`dsh-mnemon`。
+三层来源叠加，判定顺序见上文「统一闸门」：
 
-用户白名单 `noLazyPackages`（面板可维护）用于记录「试过、不行」的结论，无需改代码。
+1. **内置黑名单**（改代码才能变）：`@deepseek-ai/*`、`dsh-lazy-mount`、`dshmarket`、`dsh-mnemon`
+2. **手写名单** `KNOWN_INCOMPATIBLE`（改代码才能变）：静态分析看不出的运行时坑
+3. **用户白名单** `noLazyPackages`（面板可维护）+ `noLazyAuto` 记录来源
 
-**目前已知**：
+**默认白名单**：`dsh-lazy-mount` 与 `dshmarket` 启动时自动补进 `noLazyPackages`（auto 来源），
+因为关掉它们就没人管懒加载 / 没人管插件。只补确实装着的包（`@local/dsh-lazy-mount` 是旧包名，不写）。
 
-| 插件 | 原因 |
-|---|---|
-| `dsh-whale-widget` | 靠 apply 时注册前端注入行；延后即无法进入宿主注入表，Host 端明明 ACTIVE 但挂件不显示 |
+**目前已知不能懒加载的插件**：
+
+| 插件 | 原因 | 来源 |
+|---|---|---|
+| `dsh-whale-widget` | 靠 apply 时注册前端注入行；延后即无法进入宿主注入表，Host 端明明 ACTIVE 但挂件不显示 | 手写名单 |
+| `dsh-mnemon` | bundle 的 `!!js` 读主行 disabled 状态，外部禁用会让表达式求值崩溃 | 内置 + 体检 |
+| `dsh-aurabot-qq` | 一个 bundle 插入 7 行（1 宿主 + 6 preset），只能禁主行 → 侧栏面板不出现 | 体检 |
+| `@michengai/dsh-codex-ui` | 同上，7 行；且主行会读 `cordis.patch.yml` 判断子插件是否禁用，只禁主行会让它误判 | 体检 |
+
+**内置包在面板上的形态**：`@deepseek-ai/*` 不展示；`dsh-lazy-mount` / `dshmarket` 展示但无开关；
+`dsh-mnemon` 展示、开关为锁死的「关」（`locked-off`）。
 
 #### 为什么这类插件不能懒加载
 
@@ -188,3 +269,47 @@ logs\
 ```
 
 启动时还会自动清理早期版本遗留的 `lazy-<包名>.yml`（2026-11-28 试过的「每插件一份 patch」方案的产物，已无代码读取）。
+
+---
+
+## 发布与市场上架要点
+
+### npm 发布
+
+```powershell
+cd D:\项目\dsh工具\dsh-lazy-mount
+# 1) 改 src/package.json 版本 → 2) 更新 CHANGELOG / README
+git add -A; git commit -m "类型：描述"      # 提交信息一律中文
+git tag -a vX.Y.Z -m "..."
+git push; git push origin vX.Y.Z           # tag 要单独 push
+cd src; npm publish                        # 凭据在 %USERPROFILE%\.npmrc
+```
+
+- 账号开了 2FA：必须用 **Granular token** 并勾选 `Bypass two-factor authentication (2FA)`，权限 `Read and write (publish and stage)`
+- `npm publish` 成功后 registry 可能先只有 `0.0.0-stage` 或仍是旧版本，约 **40～120 秒**才切到新版本；
+  `npm view` 有缓存，验证请直接查 `https://registry.npmjs.org/dsh-lazy-mount/latest`
+- **不要因为「看起来没生效」重复发布**
+
+### 市场条目（awesome-dsh-plugin）
+
+- 仓库根**刻意没有** `package.json`，npm 包本体在 `src/`。市场条目必须按 **monorepo 子包**形式：
+  `url` 指到 `/tree/main/src`、`name` 用 `owner/repo#src`、文件名 `owner__repo--src.yml`
+- PR 的 base 必须是**上游仓库**（不是自己的 fork）；最稳用
+  `https://github.com/OWNER/UPSTREAM/compare/main...ME:UPSTREAM:BRANCH`
+- 市场 gate 是**快照**，不会自动刷新；若只剩「时间类」检查卡住，推一个**空提交**触发重跑
+- **市场目录是每日构建的快照**（上游 `build-site.yml` 的 cron，约北京时间 10:30 起跑，全程数小时），
+  因此市场页显示的版本号会滞后约一天。这属于上游节奏，本地无法解决 —— 面板的「版本检测」
+  就是为绕开它而加的（直连 npm）
+
+### 版本号跳号说明（2026-12-07）
+
+npm 上此前的 latest 是 **1.4.0**；1.5.0～1.5.3 当时只 commit、未发布，因此直接发了 **1.5.4**。
+仓库里 `v1.4.0` 与 `v1.5.4` 之间没有 tag。
+
+### 为什么不加 `engines.dsh` 门槛
+
+市场维护者曾建议「或用 `engines.dsh >= 0.2.3` 限制加载」。**不采用**：
+
+- 当前 DSH 最新可用的就是 `0.2.2-rc.5`，并不存在 0.2.3；加了会把当前最新版（含本机）挡在门外
+- 准入校验已用「版本无关」方式实现：优先 `connection.admit()`，老版本回退
+  `connection.requestRejection()`，两者都没有就 **503 失败关闭**。功能上不需要版本门槛

@@ -41,7 +41,7 @@ dsh plugin install dsh-lazy-mount
 **<https://github.com/Slammingbang/dsh-lazy-mount>**
 
 - [工作原理与设计约束](https://github.com/Slammingbang/dsh-lazy-mount#工作原理给想看代码的人)
-- [已知问题与待办](https://github.com/Slammingbang/dsh-lazy-mount/blob/main/docs/KnownIssues.md)
+- [已知问题与待办](https://github.com/Slammingbang/dsh-lazy-mount/blob/main/KnownIssues.md)
 
 ## License
 

@@ -87,7 +87,8 @@ git clone https://github.com/Slammingbang/dsh-lazy-mount.git
 ```
 dsh-lazy-mount/
 ├── src/          插件本体（Host 端 index.js、前端 client.js、locale、图标）
-├── docs/         已知问题、设计约束、启动耗时分析
+├── KnownIssues.md 已知问题与待办（设计约束、踩坑结论、发布要点）
+├── docs/         本地文档（交接记录等，**不入库**）
 ├── tests/        17 个验证脚本（node tests/verify-*.mjs）
 └── backups/      本地备份（不入库）
 ```
@@ -168,7 +169,9 @@ dsh 的 `configEditor.entries()` 只认 `parent.tree.ctx.fiber.entry.id === 'inc
 ## 更多文档
 
 - [CHANGELOG.md](CHANGELOG.md) —— 版本更新记录
-- [docs/KnownIssues.md](docs/KnownIssues.md) —— 已知问题、设计约束、启动耗时分析、白名单说明
+- [KnownIssues.md](KnownIssues.md) —— 已知问题与待办、设计约束、踩坑结论、发布与上架要点
+
+> 会话交接记录维护在本地 `docs/` 目录，**不随仓库发布**。
 
 ## License
 
