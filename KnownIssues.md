@@ -206,7 +206,7 @@ DSH 桌面壳的显示顺序是：host 全部插件 apply 完 → host 发 `read
 | 插件源码 | `D:\项目\dsh工具\dsh-lazy-mount\src` |
 | profile | `D:\aitools\dsh\home\profiles\desktop` |
 | 挂载方式 | junction `node_modules\dsh-lazy-mount` → 源码 `src` 目录 |
-| 当前版本 | `1.5.5`（本地；npm latest 仍 `1.5.4`，尚未发布） |
+| 当前版本 | `1.5.5`（本地 = GitHub = npm latest，2026-12-07 发布） |
 | 自动化测试 | `tests/verify-*.mjs`，共 **17 个** |
 | 状态文件 | `.dsh-lazy-mount/config.json` |
 | 启动结果日志 | `.dsh-lazy-mount/logs/<日期>.jsonl` |
@@ -305,7 +305,8 @@ cd src; npm publish                        # 凭据在 %USERPROFILE%\.npmrc
 ### 版本号跳号说明（2026-12-07）
 
 npm 上此前的 latest 是 **1.4.0**；1.5.0～1.5.3 当时只 commit、未发布，因此直接发了 **1.5.4**。
-仓库里 `v1.4.0` 与 `v1.5.4` 之间没有 tag。
+2026-12-07 发了 **1.5.5**（面板标题行的 GitHub / 问题反馈入口）。
+仓库里 `v1.4.0` 与 `v1.5.4` 之间没有 tag，`v1.5.5` 也未打。
 
 ### 为什么不加 `engines.dsh` 门槛
 
