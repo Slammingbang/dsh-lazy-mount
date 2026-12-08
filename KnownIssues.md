@@ -2,34 +2,15 @@
 
 本文件随仓库走 Git。Mnemon 那边只保留索引，不作为正文来源。
 
-最后更新：2026-12-07（对应 1.5.5）
+最后更新：2026-12-08（对应 1.5.6）
 
 ---
 
 ## 待办
 
-### T1 · 警告色「内联 color 不生效」的根因未确证（2026-12-07 记录）
+（暂无未决项）
 
-面板「不支持懒加载」那行，用**内联样式**设 `color` / `WebkitTextFillColor` 在用户主题下
-**始终显示为白色**；而同为内联的 `opacity`、`fontSize` 却明显生效。
-
-已排查：
-- 逐处扫过 `app.asar`（199MB），**没有**全局 `-webkit-text-fill-color` 覆盖规则
-  （该属性只出现在密码掩码组件与 CSS 属性名清单里）
-- 排除过「渲染进程 client 缓存」：标题的 `UI x.y.z` 构建标记证明 client 已是新版
-
-当前绕过方案（1.5.4 起，可用）：运行时向 `document.head` 注入一条样式表，
-用 `!important` 定义 `.dlm-warn { color:#d97706; -webkit-text-fill-color:#d97706; }`，
-警告行改用 `className: 'dlm-warn'`。`!important` 的样式表规则优先于不带 `!important`
-的内联样式，因此能生效。
-
-**待做**：若要根治，需要反编译 web shell 的样式树确认真正覆盖源（成本高、收益低，
-优先级低）。勿再尝试「改内联 color」，已验证无效。
-
-### T2 · `MEMORY.md`（工作参考记忆）有过期条目
-
-- 「现有 8 个测试」→ 实际 **17 个**
-- 发布身份里「当前 1.3.3」→ 实际 **1.5.4**
+> 2026-12-08 清账：T2 已修复（「已修复 · B3」）；T1 已实测证伪并删掉绕过方案（「已修复 · B4」）。
 
 ---
 
@@ -64,6 +45,7 @@
 | 1.5.0 | 开启前**静态体检** `analyzeLazyEligibility()`；统一闸门 `explainIneligible()`；内置包带 `builtin`/`builtinMode` 返回；默认白名单；启动清扫历史不合规项；修复 `parseInsertRows` 把 config 内嵌 id 算成 insert 行 |
 | 1.5.1 ~ 1.5.4 | 面板警告配色多轮修复，最终为「注入样式表 + `!important`，只改琥珀色文字、无背景」；标题加 `UI x.y.z` 客户端构建标记 |
 | 1.5.5 | 标题行右侧加「GitHub / 问题反馈」两个药丸按钮（内联 SVG 图标 + `currentColor`），链接 `target="_blank" rel="noreferrer"` 新标签页打开；版本标记 `UI 1.5.5` |
+| 1.5.6 | 警告色删掉「注入样式表 + `!important`」的绕过方案，改回内联 `color` + `WebkitTextFillColor`（实测有效）；注入样式表只保留药丸按钮的 `:hover` / `:focus-visible`，id 改为 `dsh-lazy-mount-ui-style` |
 
 **统一闸门 `explainIneligible()`** 的判定顺序（`/state`、`/toggle`、启动清扫三处共用，
 文案与判定逐字一致）：
@@ -104,6 +86,36 @@
 ---
 
 ## 已修复
+
+### B4 · 警告色「内联 color 不生效」——实测证伪，绕过方案已删除（2026-12-08，`1.5.6`）
+
+**现象**（2026-12-07 记录）：面板「不支持懒加载」那行用内联 `color` / `WebkitTextFillColor` 上色，
+在用户主题下始终白字；同为内联的 `opacity`、`fontSize` 却生效。
+
+**取证**（四个面全扫，脚本写在 `tmp/` 且已删）：
+
+| 扫描面 | 范围 | 结果 |
+|---|---|---|
+| `app.asar` 全量字节 | 209 MB | `text-fill-color` 命中 12 处，全是密码掩码组件与 CSS 属性名清单 |
+| `app.asar` 内 CSS | 233 个 `*.module.css` + `dsh-web-frontend/dist/assets/*.css` | `color: !important` 仅 4 条（`#copy-message`、`._sweep_*`、markdown `pre`、xterm 光标），均不可能命中面板 div |
+| profile 第三方插件 | 24 个 CSS + 4425 个 JS（含 CSS-in-JS） | 颜色 `!important` 仅 1 条（场景无关）；`*` 级颜色规则只有 `[data-dsh-glass-float] [role="tooltip"] *` |
+| 皮肤中心 | `skin-center-active.json` | `active: null`，无注入 |
+
+**实测**：1.5.6 删掉注入的 `.dlm-warn`，警告行改回纯内联
+`{ color:#d97706, WebkitTextFillColor:#d97706, opacity:1 }`，用户刷新后警告行正常显示琥珀色。
+→ 内联样式一直有效，2026-12-07 的「有更强规则覆盖」判断是错的，多半是当时改的节点与真正渲染的
+eligibility 提示 div 不一致。
+
+**现状**：面板仍保留一段注入样式表（id 改为 `dsh-lazy-mount-ui-style`），但只承载药丸按钮的
+`:hover` / `:focus-visible` —— 伪类写不进内联样式，这一段是必要的，不是绕过。
+
+**若以后再出现白字**，按此顺序查：① 确认改的是 eligibility 提示 div 而不是 `pkgMeta`；
+② 看标题 `UI x.y.z` 标记是否已变；③ DevTools 选中该行看 Computed 的 `color` 与 matched rules。
+
+### B3 · `MEMORY.md` 过期条目（2026-12-08 修复）
+
+两条已直接更正：`tests/verify-*.mjs`「8 个」→ **17 个**；发布身份「npm 当前 1.3.3」→ **1.5.5**
+（2026-12-07 发布）。
 
 ### B1 · 插件完全不生效（2026-11-29 修复，`a4ecc6a`）
 
@@ -206,7 +218,7 @@ DSH 桌面壳的显示顺序是：host 全部插件 apply 完 → host 发 `read
 | 插件源码 | `D:\项目\dsh工具\dsh-lazy-mount\src` |
 | profile | `D:\aitools\dsh\home\profiles\desktop` |
 | 挂载方式 | junction `node_modules\dsh-lazy-mount` → 源码 `src` 目录 |
-| 当前版本 | `1.5.5`（本地 = GitHub = npm latest，2026-12-07 发布） |
+| 当前版本 | `1.5.6`（本地；npm latest 仍 `1.5.5`，尚未发布） |
 | 自动化测试 | `tests/verify-*.mjs`，共 **17 个** |
 | 状态文件 | `.dsh-lazy-mount/config.json` |
 | 启动结果日志 | `.dsh-lazy-mount/logs/<日期>.jsonl` |

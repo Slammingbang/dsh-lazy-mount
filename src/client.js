@@ -18,22 +18,14 @@ window.__ModuleLoader__.load({
     const REPO_URL = 'https://github.com/Slammingbang/dsh-lazy-mount'
     const ISSUES_URL = 'https://github.com/Slammingbang/dsh-lazy-mount/issues'
 
-    // —— 警告样式表 ——
-    // 内联 style 在本机主题下改不动文字颜色（设了 color / WebkitTextFillColor 仍是白色），
-    // 说明有更强的规则在起作用。这里注入一段样式表，用 !important 只把**文字颜色**改成
-    // 琥珀色 —— 不加背景、不加边框、不加粗，保持和普通说明文字一样的排版。
-    // !important 的样式表规则优先级高于不带 !important 的内联样式，也不受主题变量影响。
+    // —— 面板样式表 ——
+    // 内联样式写不了 :hover / :focus-visible，这两类伪类规则只能放在样式表里。
     // 只注入一次（按 id 去重），组件重复挂载不会堆叠。
-    const WARN_STYLE_ID = 'dsh-lazy-mount-warn-style'
-    if (typeof document !== 'undefined' && document.getElementById(WARN_STYLE_ID) === null) {
+    const STYLE_ID = 'dsh-lazy-mount-ui-style'
+    if (typeof document !== 'undefined' && document.getElementById(STYLE_ID) === null) {
       const styleEl = document.createElement('style')
-      styleEl.id = WARN_STYLE_ID
+      styleEl.id = STYLE_ID
       styleEl.textContent = [
-        '.dlm-warn{',
-        '  color:#d97706 !important;',
-        '  -webkit-text-fill-color:#d97706 !important;',
-        '  background:transparent !important;',
-        '}',
         '.dlm-pill{ text-decoration:none; }',
         '.dlm-pill:hover{ background:rgba(128,128,128,0.22) !important; border-color:rgba(128,128,128,0.45) !important; }',
         '.dlm-pill:focus-visible{ outline:2px solid #4d6bfe; outline-offset:2px; }',
@@ -681,21 +673,23 @@ window.__ModuleLoader__.load({
             //
             // 配色由宿主的 severity 决定，面板不再按 source 猜：
             //   info → 普通灰字（正常状态：管理器自身、用户白名单、官方包）
-            //   warn → 橙色警告（真问题：多行 bundle / 自省式 !!js / 运行时坑）
+            //   warn → 琥珀色警告（真问题：多行 bundle / 自省式 !!js / 运行时坑）
             //
-            // 警告样式不再依赖「文字颜色能不能生效」，改成实心橙底警示条：
-            //   background #d97706 + 深色字 + 加粗 + opacity 顶回 1。
-            // 只要样式对象被应用，就一定是一块橙色条，不受主题覆盖文字色的影响。
-            // （S.pkgMeta 自带 opacity 0.42，必须顶回 1，否则整块会变淡。）
+            // 警告只用内联样式上色，不加背景/边框/加粗，排版与普通说明文字一致。
+            // 同时写 color 与 WebkitTextFillColor：后者只要存在就会盖过 color，
+            // 两个都设才不会出现「设了颜色却是白字」。
+            // （S.pkgMeta 自带 opacity 0.42，警告行顶回 1，否则整行会变淡。）
             blockedByEligibility
               ? h(
                   'div',
                   isWarn
                     ? {
-                        // 只改文字颜色（样式表里的 .dlm-warn 带 !important）；
-                        // 排版保持和普通说明文字一致，不加背景/边框/加粗。
-                        className: 'dlm-warn',
-                        style: { ...S.pkgMeta, opacity: 1 },
+                        style: {
+                          ...S.pkgMeta,
+                          opacity: 1,
+                          color: '#d97706',
+                          WebkitTextFillColor: '#d97706',
+                        },
                       }
                     : { style: { ...S.pkgMeta, opacity: 0.5 } },
                   isWarn
@@ -885,7 +879,7 @@ window.__ModuleLoader__.load({
           h(
             'span',
             { style: { fontSize: 11, fontWeight: 400, opacity: 0.45 } },
-            'UI 1.5.5',
+            'UI 1.5.6',
           ),
           // 仓库与反馈入口：与 dsh-archive-manager 同款「图标 + 文案」小按钮，
           // 新标签页打开，不打断当前设置页
