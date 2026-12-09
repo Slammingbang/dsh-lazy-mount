@@ -4,6 +4,14 @@
 
 > Defer heavy plugin activation until after the window is usable, with a settings page to pick which plugins.
 
+## 界面预览
+
+![懒加载管理面板 · 插件页预览：逐个开关是否懒加载](docs/assets/preview-plugins.png)
+
+![懒加载管理面板 · 白名单页预览：不能懒加载的包可解除或手动加入](docs/assets/preview-whitelist.png)
+
+![启动日志预览：每次启动逐包唤醒耗时与成功与否](docs/assets/preview-startup-log.png)
+
 ## 安装
 
 ```bash
