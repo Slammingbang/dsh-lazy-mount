@@ -2,6 +2,53 @@
 
 本项目遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.5.7] — 2026-12-15
+
+### 修复
+
+- **升级到 DSH 0.3.0-rc.2 后，面板整片报 `HTTP 503`，插件列表空白（显示「插件 (0)」「没有插件」），
+  版本检测也报「无法检测最新版（HTTP 503）」**。懒加载功能本身没坏（启动日志里每次 `lazyCount`
+  与逐包 `ok` 都正常），坏的只有面板的 HTTP 接口。
+
+  根因是 DSH 0.2.2-rc.2 起 `webServer.register()` 新增了 `auth` 字段、**默认值 `required`**：
+  宿主在路由分发前会自行完成准入，并把结论以第三个参数 `peer` 交给 handler。而本插件此前
+  既没声明 `auth`，又在 handler 里**自己再查一遍** `connection.admit()` —— 那条路径拿不到宿主
+  已经验证过的凭据，于是一律判定失败关闭，稳定返回 503。
+
+  改动：
+
+  | 位置 | 改法 |
+  |---|---|
+  | `mountRoutes` 注册 | 显式写出 `auth: 'required'`（与新版默认值一致），handler 改为接收 `peer` |
+  | handler 准入 | 宿主已给 `peer` 就放行，**不再重复自查**；只有 `peer` 缺失（老版本宿主）才回落到 `connectionRejection()` |
+  | `lookupConnection()` | 拆出独立的服务查找函数，逐层单独兜异常 |
+
+- **`lookupConnection()` 修掉一个会把「服务存在」误判成「服务不存在」的缺陷**。原来是：
+
+  ```js
+  connection = sctx?.get?.('connection') ?? ctx?.get?.('connection') ?? ctx?.connection
+  ```
+
+  一个 `catch` 包住整条表达式。而 `ctx.connection` 在**没有声明 `inject` 的插件里会抛异常**
+  （`cannot get property "connection" without inject`，用 `app.asar` 里真实的 cordis 验证过），
+  这个异常会把前面 `get()` 已经拿到的成功结果一起吞掉，直接落到 `return 503`。
+  现在每一层单独 try，成功即返回。
+
+- **503 补上留痕**。面板上只显示一句 `admission unavailable`，分不清是「没有 `connection` 服务」
+  还是「宿主没给 Peer」。现在这条路径会写 `connectionRejection: connection service unavailable -> 503`
+  到调试日志（`LAZY_MOUNT_DEBUG=1`）。
+
+> 客户端代码本次未改动，标题的构建标记仍为 `UI 1.5.6`；面板顶部显示的版本号来自
+> `package.json`，会正常显示 1.5.7。
+
+### 测试
+
+- `tests/verify-route-admission.mjs` 从 6 场景 11 断言扩到 **9 场景 17 断言**，新增：
+  - 路由必须显式声明 `auth: 'required'`（防止将来又靠默认值）；
+  - **宿主已给 Peer 时 `admit()` 调用次数必须为 0**（这是本次修复的核心，防回归）；
+  - 老宿主把 `connection` 挂在 `ctx` 属性上时仍能放行。
+- 全部 17 个测试脚本通过。
+
 ## [1.5.6] — 2026-12-08
 
 ### 修复

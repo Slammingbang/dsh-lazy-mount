@@ -2,7 +2,7 @@
 
 本文件随仓库走 Git。Mnemon 那边只保留索引，不作为正文来源。
 
-最后更新：2026-12-08（对应 1.5.6）
+最后更新：2026-12-15（对应 1.5.7）
 
 ---
 
@@ -79,13 +79,55 @@
 
 ## 已跳过
 
-### B2 · `/api/dsh-lazy-mount/state` 返回 401（用户确认跳过）
-
-鉴权发生在路由匹配之前（对照组 `/api/nonexistent-xyz` 同样 401），无法用 curl 自检。用户判断此问题不影响实际使用，不再排查。需要看状态时读 `.dsh-lazy-mount/` 下的文件即可。
+（暂无）
 
 ---
 
 ## 已修复
+
+### B5 · 升级 DSH 0.3.0-rc.2 后面板整片 503（2026-12-15，`1.5.7`）
+
+**现象**：面板标题显示「当前版本 ? · 无法检测最新版（HTTP 503）」，插件列表空白
+（「插件 (0)」「没有插件」），正文一块红字 `HTTP 503`。**懒加载功能本身正常** ——
+启动日志 `lazyCount=6`、逐包 `ok:true`，`apply-<日期>.log` 每次启动都有记录。
+
+**根因**：DSH `0.2.2-rc.2` 起 `webServer.register()` 新增 `auth` 字段，**默认 `required`**
+（升级指南 `v0.2.2-rc.2/connection-page-peer`）。宿主在路由分发前完成准入，把结论以
+第三个参数 `peer` 交给 handler。本插件此前既没声明 `auth`，又在 handler 里自己再调一次
+`connection.admit()` —— 那条路径拿不到宿主已验证的凭据，一律判失败关闭 → 稳定 503。
+
+**为什么升级前没事**：老宿主（`0.2.2-rc.5`）的路由默认不强制认证，`admit()` 那条自查
+路径还能拿到结论；新宿主改成先由宿主自己判、并把结果交给 handler，插件的自查就变成了
+多余且必然失败的一步。
+
+**修法**（三处，见 `1.5.7` CHANGELOG）：
+
+1. 注册时显式写 `auth: 'required'`；
+2. handler 收到 `peer` 就放行、**不再自查**；`peer` 缺失（老宿主）才回落 `connectionRejection()`；
+3. `lookupConnection()` 拆出来，逐层单独兜异常。
+
+**第 3 条单独说明**：原代码
+`connection = sctx?.get?.('connection') ?? ctx?.get?.('connection') ?? ctx?.connection`
+被一个 `catch` 包住。而 `ctx.connection` 在**没声明 `inject` 的插件里会抛**
+`cannot get property "connection" without inject`（用 `app.asar` 里真实 cordis 验证），
+这个异常会把前面 `get()` 的成功结果一起吞掉，直接 `return 503`。这是第二个独立的 503 成因。
+
+**教训**：
+
+- 第三方插件不要假设 `webServer.register()` 的 `auth` 默认值不变 —— 显式写出来。
+- 宿主已经做过的事（准入）不要在 handler 里重做一遍，重做必然拿不到同样的凭据。
+- `a ?? b ?? c` 混着可能抛异常的属性访问时，不要用一个 `catch` 包整条表达式。
+
+**调试入口**：面板只显示 `admission unavailable`，分不清是「没有 connection 服务」还是
+「宿主没给 Peer」。现在该路径会往 `DSH_HOME\.dsh-lazy-mount\debug.log` 写
+`connectionRejection: connection service unavailable -> 503`（需 `LAZY_MOUNT_DEBUG=1`）。
+
+**验证**：`tests/verify-route-admission.mjs` 扩到 9 场景 17 断言，其中
+「宿主已给 Peer 时 `admit()` 调用次数必须为 0」是防回归的核心断言。全部 17 个测试通过。
+
+> 顺带澄清：升级后 curl 打 `/api/dsh-lazy-mount/state` 得到 `401 unauthorized` 是**正常的** ——
+> 那是宿主鉴权层在路由分发前就拦了（没有 cookie），不代表插件有问题，也不能用它证明面板已修好。
+> 真正的验证只能看浏览器里的面板。
 
 ### B4 · 警告色「内联 color 不生效」——实测证伪，绕过方案已删除（2026-12-08，`1.5.6`）
 
@@ -218,7 +260,7 @@ DSH 桌面壳的显示顺序是：host 全部插件 apply 完 → host 发 `read
 | 插件源码 | `D:\项目\dsh工具\dsh-lazy-mount\src` |
 | profile | `D:\aitools\dsh\home\profiles\desktop` |
 | 挂载方式 | junction `node_modules\dsh-lazy-mount` → 源码 `src` 目录 |
-| 当前版本 | `1.5.6`（本地 = GitHub = npm latest，2026-12-08 发布） |
+| 当前版本 | `1.5.7`（2026-12-15；npm latest 见 `https://registry.npmjs.org/dsh-lazy-mount/latest`） |
 | 自动化测试 | `tests/verify-*.mjs`，共 **17 个** |
 | 状态文件 | `.dsh-lazy-mount/config.json` |
 | 启动结果日志 | `.dsh-lazy-mount/logs/<日期>.jsonl` |
@@ -320,6 +362,9 @@ npm 上此前的 latest 是 **1.4.0**；1.5.0～1.5.3 当时只 commit、未发�
 2026-12-07 发了 **1.5.5**（面板标题行的 GitHub / 问题反馈入口）。
 仓库里 `v1.4.0` 与 `v1.5.4` 之间没有 tag，`v1.5.5` 也未打。
 
+2026-12-08 发了 **1.5.6**（警告色改回内联样式）。
+2026-12-15 发了 **1.5.7**（修复 DSH 0.3.0-rc.2 升级后面板整片 503）。
+
 ### 为什么不加 `engines.dsh` 门槛
 
 市场维护者曾建议「或用 `engines.dsh >= 0.2.3` 限制加载」。**不采用**：
@@ -327,3 +372,7 @@ npm 上此前的 latest 是 **1.4.0**；1.5.0～1.5.3 当时只 commit、未发�
 - 当前 DSH 最新可用的就是 `0.2.2-rc.5`，并不存在 0.2.3；加了会把当前最新版（含本机）挡在门外
 - 准入校验已用「版本无关」方式实现：优先 `connection.admit()`，老版本回退
   `connection.requestRejection()`，两者都没有就 **503 失败关闭**。功能上不需要版本门槛
+
+> 2026-12-15 补充：DSH 已发布 `0.3.0-rc.2`，上面「最新可用就是 0.2.2-rc.5」的说法已过期。
+> 但「不加 `engines.dsh` 门槛」的结论**仍然成立** —— 1.5.7 已按新版 `auth`/`peer` 契约适配，
+> 同时保留老宿主的回落路径，一个包同时覆盖新旧宿主，比卡版本区间更实用。

@@ -1542,14 +1542,35 @@ async function readBody(req) {
  *
  * 「失败关闭」是有意的：校验不可用时宁可让面板报错，也不把写接口暴露出去。
  */
-function connectionRejection(req, ctx, sctx) {
-  let connection
-  try {
-    connection = sctx?.get?.('connection') ?? ctx?.get?.('connection') ?? ctx?.connection
-  } catch {
-    connection = undefined
+function lookupConnection(ctx, sctx) {
+  // 逐层尝试，每一层单独兜异常：`ctx.connection` 在没声明 inject 的插件里会抛
+  // 「cannot get property "connection" without inject」，一个 catch 包住整条表达式
+  // 会把前面 get() 的成功结果一起吞掉，反而误判成「没有 connection 服务」。
+  for (const source of [sctx, ctx]) {
+    if (source === undefined || source === null) continue
+    try {
+      const found = typeof source.get === 'function' ? source.get('connection') : undefined
+      if (found !== undefined && found !== null) return found
+    } catch (e) {
+      log('connection lookup via get() threw: ' + (e?.message ?? String(e)))
+    }
   }
-  if (connection === undefined || connection === null) return 503
+  // 老版本 DSH 直接把服务挂在 ctx 属性上，这条兜底同样要单独兜异常。
+  try {
+    return ctx?.connection ?? undefined
+  } catch {
+    return undefined
+  }
+}
+
+function connectionRejection(req, ctx, sctx) {
+  const connection = lookupConnection(ctx, sctx)
+  if (connection === undefined || connection === null) {
+    // 503 有两条完全不同的成因（「没有 connection 服务」vs「宿主没给 Peer」），
+    // 面板上只看到一句 admission unavailable 分不出来，这里留痕便于排查。
+    log('connectionRejection: connection service unavailable -> 503')
+    return 503
+  }
 
   const request = { headers: req.headers }
 
@@ -1579,22 +1600,29 @@ function connectionRejection(req, ctx, sctx) {
 }
 
 function mountRoutes(ctx, profileDir, getRuntime) {
-  return ctx.inject(['webServer'], (sctx) => {    const handler = async (req, res) => {
+  return ctx.inject(['webServer'], (sctx) => {
+    const handler = async (req, res, peer) => {
       const url = new URL(req.url ?? '/', 'http://127.0.0.1')
       const path = url.pathname
 
-      // 准入校验放在 try 之前：校验本身若抛错要按失败关闭处理，
-      // 不能被下面的 catch 吞成 500 而漏掉拒绝。
-      const rejection = connectionRejection(req, ctx, sctx)
-      if (rejection !== undefined) {
-        res.statusCode = rejection
-        res.setHeader('content-type', 'text/plain; charset=utf-8')
-        res.end(
-          rejection === 401 ? 'unauthorized'
-            : rejection === 403 ? 'forbidden'
-              : 'admission unavailable',
-        )
-        return
+      // DSH 0.2.2-rc.2 起 webServer 路由默认 auth: 'required'：宿主在分发前就会
+      // 自行完成准入，并把结论以 peer 交给 handler。此时不需要、也不应该再问一次
+      // connection.admit()——那条路径拿不到宿主已经验证过的凭据，只会稳定地判 503。
+      // 这里按「宿主给了 peer 就放行，没给才回落到自查」处理，兼容老版本宿主。
+      if (peer === undefined) {
+        // 准入校验放在 try 之前：校验本身若抛错要按失败关闭处理，
+        // 不能被下面的 catch 吞成 500 而漏掉拒绝。
+        const rejection = connectionRejection(req, ctx, sctx)
+        if (rejection !== undefined) {
+          res.statusCode = rejection
+          res.setHeader('content-type', 'text/plain; charset=utf-8')
+          res.end(
+            rejection === 401 ? 'unauthorized'
+              : rejection === 403 ? 'forbidden'
+                : 'admission unavailable',
+          )
+          return
+        }
       }
 
       try {
@@ -1844,7 +1872,11 @@ function mountRoutes(ctx, profileDir, getRuntime) {
         sctx.webServer.register({
           kind: 'prefix',
           path: ROUTE_PREFIX,
-          handler: (req, res) => handler(req, res),
+          // 显式声明要求认证（与 DSH 0.2.2-rc.2 起的默认值一致）。
+          // 写出来而不是靠默认值：旧版宿主没有这个字段，新宿主默认 required，
+          // 声明清楚才不会因为「宿主默认值变化」而悄悄改变本路由的暴露面。
+          auth: 'required',
+          handler: (req, res, peer) => handler(req, res, peer),
         }),
       'lazy-mount: routes',
     )
@@ -2025,7 +2057,9 @@ export function apply(ctx, config) {
     log('patch sync failed: ' + (e?.message ?? String(e)))
   }
 
-  // 注册 HTTP 路由
+  // 注册 HTTP 路由。
+  // `connection` 只用于老宿主上的自查兜底（新宿主会直接把 Peer 交给 handler），
+  // 因此不把它列为硬依赖：缺了它路由照挂，自查那一步会按 503 失败关闭。
   mountRoutes(ctx, profileDir, () => cfg)
 
   // 启动后延迟挂载
