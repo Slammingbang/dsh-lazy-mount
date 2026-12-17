@@ -2,7 +2,7 @@
 
 本文件随仓库走 Git。Mnemon 那边只保留索引，不作为正文来源。
 
-最后更新：2026-12-15（对应 1.5.7）
+最后更新：2026-12-17（对应 1.5.8）
 
 ---
 
@@ -35,7 +35,7 @@
 
 测试：`tests/verify-r1-market.mjs`，四个场景共 10 项断言。
 
-### 1.3.4 ~ 1.5.4 已实现（2026-12-01 ~ 12-07）
+### 1.3.4 ~ 1.5.8 已实现（2026-12-01 ~ 12-17）
 
 | 版本 | 内容 |
 |---|---|
@@ -46,6 +46,8 @@
 | 1.5.1 ~ 1.5.4 | 面板警告配色多轮修复，最终为「注入样式表 + `!important`，只改琥珀色文字、无背景」；标题加 `UI x.y.z` 客户端构建标记 |
 | 1.5.5 | 标题行右侧加「GitHub / 问题反馈」两个药丸按钮（内联 SVG 图标 + `currentColor`），链接 `target="_blank" rel="noreferrer"` 新标签页打开；版本标记 `UI 1.5.5` |
 | 1.5.6 | 警告色删掉「注入样式表 + `!important`」的绕过方案，改回内联 `color` + `WebkitTextFillColor`（实测有效）；注入样式表只保留药丸按钮的 `:hover` / `:focus-visible`，id 改为 `dsh-lazy-mount-ui-style` |
+| 1.5.7 | 适配 DSH 0.3.0-rc.2 的 `auth: 'required'` 路由准入：宿主已给 `peer` 就放行、不再自查，修好升级后整个面板 503 |
+| 1.5.8 | 标题的 `UI` 构建标记改用 `UI_BUILD` 常量并同步版本号，新增 `tests/verify-ui-version-sync.mjs` 防止标记与包版本再次漂移 |
 
 **统一闸门 `explainIneligible()`** 的判定顺序（`/state`、`/toggle`、启动清扫三处共用，
 文案与判定逐字一致）：
@@ -260,8 +262,8 @@ DSH 桌面壳的显示顺序是：host 全部插件 apply 完 → host 发 `read
 | 插件源码 | `D:\项目\dsh工具\dsh-lazy-mount\src` |
 | profile | `D:\aitools\dsh\home\profiles\desktop` |
 | 挂载方式 | junction `node_modules\dsh-lazy-mount` → 源码 `src` 目录 |
-| 当前版本 | `1.5.7`（2026-12-15；npm latest 见 `https://registry.npmjs.org/dsh-lazy-mount/latest`） |
-| 自动化测试 | `tests/verify-*.mjs`，共 **17 个** |
+| 当前版本 | `1.5.8`（2026-12-17；npm latest 见 `https://registry.npmjs.org/dsh-lazy-mount/latest`） |
+| 自动化测试 | `tests/verify-*.mjs`，共 **18 个** |
 | 状态文件 | `.dsh-lazy-mount/config.json` |
 | 启动结果日志 | `.dsh-lazy-mount/logs/<日期>.jsonl` |
 | apply 痕迹 | `.dsh-lazy-mount/logs/apply-<日期>.log` |

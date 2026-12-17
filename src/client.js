@@ -18,6 +18,12 @@ window.__ModuleLoader__.load({
     const REPO_URL = 'https://github.com/Slammingbang/dsh-lazy-mount'
     const ISSUES_URL = 'https://github.com/Slammingbang/dsh-lazy-mount/issues'
 
+    // 客户端构建标记：显示在面板标题，用来区分「宿主版本」与「渲染进程实际加载的
+    // client.js 版本」——宿主可能已是新版，但渲染进程仍可能用旧的 client 缓存，
+    // 只有这个标记变了才说明 UI 代码真的换新。它必须与 src/package.json 的 version
+    // 保持一致（tests/verify-ui-version-sync.mjs 会校验，不同步即测试失败）。
+    const UI_BUILD = '1.5.8'
+
     // —— 面板样式表 ——
     // 内联样式写不了 :hover / :focus-visible，这两类伪类规则只能放在样式表里。
     // 只注入一次（按 id 去重），组件重复挂载不会堆叠。
@@ -873,13 +879,11 @@ window.__ModuleLoader__.load({
           'h2',
           { style: { ...S.h2, display: 'flex', alignItems: 'center', gap: 8 } },
           '懒加载管理',
-          // 客户端构建标记：用于区分「宿主版本」与「渲染进程实际加载的 client.js 版本」。
-          // 宿主版本可能已是新版，但渲染进程可能还在用旧的 client 缓存；
-          // 看到这个标记变了，才说明 UI 代码真的换新了。
+          // 客户端构建标记，见文件顶部 UI_BUILD 的说明。
           h(
             'span',
             { style: { fontSize: 11, fontWeight: 400, opacity: 0.45 } },
-            'UI 1.5.6',
+            'UI ' + UI_BUILD,
           ),
           // 仓库与反馈入口：与 dsh-archive-manager 同款「图标 + 文案」小按钮，
           // 新标签页打开，不打断当前设置页
